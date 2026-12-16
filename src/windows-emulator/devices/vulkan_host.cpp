@@ -683,6 +683,8 @@ namespace sogen
             }
         };
 
+        struct owned_device_buffer;
+
         struct device_data
         {
             VkDevice handle{};
@@ -705,6 +707,11 @@ namespace sogen
             bool strip_cull_distance{};
             // The driver lacks BC textures, which are decoded into an uncompressed format instead (see bc_image).
             bool bc_emulation{};
+            // Whether the driver really supports VK_EXT_robustness2 nullDescriptor. MoltenVK does not and
+            // dereferences null vertex-buffer handles instead of tolerating them.
+            bool null_descriptor{};
+            // A zeroed buffer bound in place of null vertex buffers when null_descriptor is false.
+            std::shared_ptr<owned_device_buffer> null_vertex_buffer;
             VkShaderModule bc_module{};
             VkPipelineLayout bc_layout{};
             VkPipeline bc_pipeline{};
@@ -1003,8 +1010,6 @@ namespace sogen
             // Set instead of the above where a primary executes a secondary command buffer.
             uint64_t secondary{};
         };
-
-        struct owned_device_buffer;
 
         struct push_constant_write
         {
@@ -3210,6 +3215,73 @@ namespace sogen
             return buffer;
         }
 
+        // MoltenVK dereferences a null VkBuffer in vkCmdBindVertexBuffers{,2} instead of tolerating the
+        // nullDescriptor bindings DXVK issues for unbound vertex-input slots, so a zeroed buffer stands in
+        // when the device lacks the feature (D3D9 never reads those slots, and zeros match the feature).
+        std::shared_ptr<owned_device_buffer> create_null_vertex_buffer(const device_data& dev)
+        {
+            if (!dev.create_buffer || !dev.get_buffer_memory_requirements || !dev.allocate_memory || !dev.bind_buffer_memory ||
+                !dev.map_memory || !dev.unmap_memory)
+            {
+                return nullptr;
+            }
+
+            constexpr VkDeviceSize size = 4096;
+
+            auto buffer = std::make_shared<owned_device_buffer>();
+            buffer->device = dev.handle;
+            buffer->destroy_buffer = dev.destroy_buffer;
+            buffer->free_memory = dev.free_memory;
+            buffer->size = size;
+
+            VkBufferCreateInfo info{};
+            info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+            info.size = size;
+            info.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+            if (dev.queue_families.size() > 1)
+            {
+                info.sharingMode = VK_SHARING_MODE_CONCURRENT;
+                info.queueFamilyIndexCount = static_cast<uint32_t>(dev.queue_families.size());
+                info.pQueueFamilyIndices = dev.queue_families.data();
+            }
+            else
+            {
+                info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            }
+            if (dev.create_buffer(dev.handle, &info, nullptr, &buffer->handle) != VK_SUCCESS)
+            {
+                return nullptr;
+            }
+
+            VkMemoryRequirements requirements{};
+            dev.get_buffer_memory_requirements(dev.handle, buffer->handle, &requirements);
+            uint32_t type = this->find_memory_type(dev, requirements.memoryTypeBits,
+                                                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            if (type == UINT32_MAX)
+            {
+                type = this->find_memory_type(dev, requirements.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+            }
+            VkMemoryAllocateInfo allocate{};
+            allocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+            allocate.allocationSize = requirements.size;
+            allocate.memoryTypeIndex = type;
+            if (type == UINT32_MAX || dev.allocate_memory(dev.handle, &allocate, nullptr, &buffer->memory) != VK_SUCCESS ||
+                dev.bind_buffer_memory(dev.handle, buffer->handle, buffer->memory, 0) != VK_SUCCESS)
+            {
+                return nullptr;
+            }
+            buffer->memory_type = type;
+            buffer->allocation_size = requirements.size;
+
+            void* mapped{};
+            if (dev.map_memory(dev.handle, buffer->memory, 0, VK_WHOLE_SIZE, 0, &mapped) == VK_SUCCESS)
+            {
+                std::memset(mapped, 0, static_cast<size_t>(size));
+                dev.unmap_memory(dev.handle, buffer->memory);
+            }
+            return buffer;
+        }
+
         static bool ensure_bc_pipeline(device_data& dev)
         {
             if (dev.bc_pipeline)
@@ -4671,6 +4743,7 @@ namespace sogen
             {
                 device.destroy_shader_module(device.handle, device.bc_module, nullptr);
             }
+            device.null_vertex_buffer.reset();
 
             if (it->second.handle && it->second.destroy_device)
             {
@@ -6477,6 +6550,22 @@ namespace sogen
         }
 
         data.memory_types = this->impl_->get_guest_memory_types(instance->second, pd->second.handle);
+
+        if (instance->second.get_physical_device_features2 &&
+            impl::has_device_extension(instance->second, pd->second.handle, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME))
+        {
+            VkPhysicalDeviceRobustness2FeaturesEXT robustness2{};
+            robustness2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT;
+            VkPhysicalDeviceFeatures2 real_features{};
+            real_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            real_features.pNext = &robustness2;
+            instance->second.get_physical_device_features2(pd->second.handle, &real_features);
+            data.null_descriptor = robustness2.nullDescriptor == VK_TRUE;
+        }
+        if (!data.null_descriptor)
+        {
+            data.null_vertex_buffer = this->impl_->create_null_vertex_buffer(data);
+        }
 
         const uint64_t id = this->impl_->allocate_id();
         this->impl_->devices.emplace(id, data);
@@ -12527,7 +12616,9 @@ namespace sogen
         {
             if (buffer_ids[i] == 0)
             {
-                handles[i] = VK_NULL_HANDLE; // null vertex buffer (nullDescriptor)
+                handles[i] = (!dev->second.null_descriptor && dev->second.null_vertex_buffer)
+                                 ? dev->second.null_vertex_buffer->handle
+                                 : VK_NULL_HANDLE; // null vertex buffer (nullDescriptor)
                 vk_offsets[i] = 0;
                 continue;
             }
@@ -12572,8 +12663,10 @@ namespace sogen
             if (buffer_ids[i] == 0)
             {
                 // Null vertex buffer (VK_EXT_robustness2 nullDescriptor): DXVK binds VK_NULL_HANDLE for
-                // unused vertex-input slots. The matching offset/size must be 0.
-                handles[i] = VK_NULL_HANDLE;
+                // unused vertex-input slots. MoltenVK dereferences a null handle, so bind a zeroed buffer
+                // instead when the device does not really support the feature; offset/size stay 0.
+                handles[i] = (!dev->second.null_descriptor && dev->second.null_vertex_buffer) ? dev->second.null_vertex_buffer->handle
+                                                                                              : VK_NULL_HANDLE;
                 vk_offsets[i] = 0;
                 vk_sizes[i] = 0;
                 vk_strides[i] = strides ? strides[i] : 0;
