@@ -325,6 +325,9 @@ plus the surrounding calls needed to actually use them:
   page-aligned mapped pointers, so the whole `VkDeviceMemory` aliases straight into guest VA). Run it
   with the homebrew loader + MoltenVK ICD on the environment:
   `DYLD_LIBRARY_PATH=/opt/homebrew/lib VK_ICD_FILENAMES=/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json`.
+  On hosts where `/opt/homebrew/lib` also exposes Mesa's `libGL`, point `DYLD_LIBRARY_PATH` at the
+  loader's own directory instead: loading Mesa's GL stack into the process crashes Sogen's
+  SDL/Cocoa window handling before any Vulkan device is created.
 
 - **DXVK feature spoofing on portability devices.** DXVK's adapter filter refuses any Vulkan device
   that lacks its unified D3D8/9/10/11 baseline: the `geometryShader` and `shaderCullDistance` core
@@ -354,9 +357,11 @@ plus the surrounding calls needed to actually use them:
     selection, where it would otherwise have skipped the device cleanly.
   - Depth clip stays at the Vulkan default, which matches D3D9's default state, so a title that
     explicitly disables D3D9 depth clipping silently misrenders.
-  - DXVK's `VK_NULL_HANDLE` descriptor binds for unbound resources rely on MoltenVK/Metal tolerating
-    null descriptors in practice without the formal `nullDescriptor` feature — empirical behavior,
-    not a guaranteed contract.
+  - DXVK's `VK_NULL_HANDLE` vertex-buffer binds for unbound vertex-input slots crash MoltenVK, which
+    dereferences the null handle instead of tolerating `nullDescriptor` bindings. When the device
+    does not really support `VK_EXT_robustness2`'s `nullDescriptor`, `vulkan_host` keeps a zeroed
+    host-visible vertex buffer per device and binds it in place of those null slots; descriptor
+    `VK_NULL_HANDLE` binds still rely on the driver accepting them in practice.
 
   All of this is gated to **portability devices** — those advertising `VK_KHR_portability_subset`,
   which is the Vulkan spec's own definition of a non-conformant device; a conformant native driver
