@@ -82,7 +82,7 @@ namespace sogen
         // Given the rate of a TSC the guest reads natively, QueryPerformanceCounter runs in user mode as under Hyper-V: ntdll
         // reads a reference TSC page mapped after the KUSD instead of making a syscall.
         void setup(const windows_version_manager& version, const fake_environment_config& fake_env, std::optional<uint64_t> tsc_frequency,
-                   bool steady_time = false);
+                   bool steady_time = false, bool supports_xsave = true);
 
         // The reference TSC page's address, which SystemHypervisorSharedPageInformation reports; empty without one.
         std::optional<uint64_t> reference_tsc_page() const;

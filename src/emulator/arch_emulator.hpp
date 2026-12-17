@@ -120,6 +120,13 @@ namespace sogen
             return true;
         }
 
+        // Whether the backend runs the XSAVE family. A backend without it must report no XState in KUSER_SHARED_DATA, or
+        // WoW64 setup restores a context with XRSTOR and raises #UD.
+        virtual bool supports_xsave() const
+        {
+            return true;
+        }
+
         // The x87 and SSE state a context's floating-point part holds, with FXSAVE's abridged tag word and ST0-ST7 in
         // stack order.
         struct floating_point_state
