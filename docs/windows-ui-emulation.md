@@ -709,3 +709,28 @@ win32k-callback effort.
   both the native and the WoW64 connect.
 - WHP debugging note: data watchpoints (GDB stub and `hook_memory_read/write`) do **not** fire under
   WHP; only `hook_memory_execution(address, …)` is enforced.
+
+## UPDATE 2026-12-17 — host clipboard bridge, macOS Command mapping, popup-menu gap
+### Host clipboard bridge
+- `ui_backend` now exposes `clipboard_content()` (revision + optional UTF-8 text) and
+  `set_clipboard_text(optional<string>)`. Backends without host clipboard access keep returning
+  nullopt, so headless/null UI behavior is unchanged.
+- The SDL backend snapshots the host clipboard on init and on `SDL_EVENT_CLIPBOARD_UPDATE`,
+  stores the cached text under a mutex for guest-thread reads, and queues `SDL_SetClipboardText` /
+  `SDL_ClearClipboardData` onto the UI thread for guest writes.
+- Guest clipboard syscalls lazily import a changed host revision before clipboard queries/open,
+  replacing the guest clipboard with synthesized Unicode/ANSI text entries (owner 0), while
+  `CloseClipboard` publishes guest text to the host. Clipboard text is normalized between host
+  `\n` and Windows clipboard `\r\n` line endings.
+- On macOS, SDL GUI/Command is mapped to `VK_CONTROL` (with Control scan codes) and
+  `SDL_KMOD_GUI` is treated as the control modifier, so Cmd+C/V/X/A reach Windows apps as Ctrl
+  shortcuts.
+
+### Popup menu reproduction
+- SDL already sends `WM_RBUTTONDOWN`/`WM_RBUTTONUP`; pointer routing tests confirm delivery.
+- The missing path is win32k popup-menu support: guest `win32u.dll` exports
+  `NtUserTrackPopupMenuEx`, but Sogen registers no handler (dispatch would stop with
+  `Unimplemented syscall`), and `handle_default_window_proc_message` has no
+  `WM_RBUTTONUP -> WM_CONTEXTMENU` generation (the `WM_CONTEXTMENU` constant/message is absent).
+  Evenicle imports `CreatePopupMenu`/`AppendMenuA`/`TrackPopupMenu`. A host-drawn popup menu and
+  modal selection loop remain to be implemented.
