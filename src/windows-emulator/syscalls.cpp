@@ -854,6 +854,8 @@ namespace sogen
         BOOL handle_NtUserDrawMenuBar(const syscall_context& c, hwnd hwnd);
         int32_t handle_NtUserEnableMenuItem(const syscall_context& c, hmenu menu, UINT item, UINT enable);
         int32_t handle_NtUserCheckMenuItem(const syscall_context& c, hmenu menu, UINT item, UINT check);
+        BOOL handle_NtUserTrackPopupMenuEx(const syscall_context& c, hmenu menu, UINT flags, int x, int y, hwnd owner,
+                                           emulator_pointer params);
         BOOL handle_NtUserCreateCaret();
         BOOL handle_NtUserDestroyCaret();
         BOOL handle_NtUserGetCaretPos(const syscall_context& c, emulator_object<POINT> point);
@@ -2498,6 +2500,7 @@ namespace sogen
         add_handler(NtUserDrawMenuBar);
         add_handler(NtUserEnableMenuItem);
         add_handler(NtUserCheckMenuItem);
+        add_handler(NtUserTrackPopupMenuEx);
         add_handler(NtUserSetWindowCompositionAttribute);
         add_handler(NtUserGetWindowPlacement);
         add_handler(NtUserGetTitleBarInfo);

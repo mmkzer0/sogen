@@ -479,6 +479,12 @@ namespace sogen
 #define WM_XBUTTONDBLCLK            0x020D
 #define WM_MOUSEHWHEEL              0x020E
 #define WM_COMMAND                  0x0111
+#define WM_CONTEXTMENU              0x007B
+#define WM_MENUSELECT               0x011F
+#define WM_INITMENUPOPUP            0x0117
+#define WM_UNINITMENUPOPUP          0x0125
+#define WM_ENTERMENULOOP            0x0211
+#define WM_EXITMENULOOP             0x0212
 #define WM_TIMER                    0x0113
 #define WM_RENDERFORMAT             0x0305
 #define WM_RENDERALLFORMATS         0x0306
@@ -718,11 +724,30 @@ namespace sogen
 #define MF_BYCOMMAND                0x0000
 #define MF_BYPOSITION               0x0400
 
+#define MF_STRING                   0x00000000L
+#define MF_BITMAP                   0x00000004L
+#define MF_POPUP                    0x00000010L
+#define MF_OWNERDRAW                0x00000100L
+#define MF_SEPARATOR                0x00000800L
 #define MF_UNCHECKED                0x00000000L
 #define MF_CHECKED                  0x00000008L
 #define MF_ENABLED                  0x00000000L
 #define MF_GRAYED                   0x00000001L
 #define MF_DISABLED                 0x00000002L
+#define MF_RADIOCHECK               0x00000200L
+
+#define TPM_LEFTALIGN               0x0000L
+#define TPM_CENTERALIGN             0x0004L
+#define TPM_RIGHTALIGN              0x0008L
+#define TPM_LEFTBUTTON              0x0000L
+#define TPM_RIGHTBUTTON             0x0002L
+#define TPM_VCENTERALIGN            0x0010L
+#define TPM_BOTTOMALIGN             0x0020L
+#define TPM_HORIZONTAL              0x0000L
+#define TPM_VERTICAL                0x0040L
+#define TPM_NONOTIFY                0x0080L
+#define TPM_RETURNCMD               0x0100L
+#define TPM_RECURSE                 0x0001L
 #endif
 
 #define WM_UAHDESTROYWINDOW 0x0090

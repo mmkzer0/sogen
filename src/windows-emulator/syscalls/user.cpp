@@ -2586,6 +2586,88 @@ namespace sogen
             }
         }
 
+        std::u16string popup_menu_display_text(const std::u16string_view text)
+        {
+            std::u16string visible{};
+            visible.reserve(text.size());
+            for (size_t i = 0; i < text.size(); ++i)
+            {
+                if (text[i] != u'&')
+                {
+                    visible.push_back(text[i]);
+                    continue;
+                }
+                if (i + 1 < text.size() && text[i + 1] == u'&')
+                {
+                    visible.push_back(u'&');
+                    ++i;
+                }
+            }
+            return visible;
+        }
+
+        ui_popup_menu_desc make_popup_menu_desc(const hwnd owner, const UINT flags, const int x, const int y, const menu& menu_object)
+        {
+            ui_popup_menu_desc desc{};
+            desc.owner = owner;
+            desc.x = x;
+            desc.y = y;
+            desc.flags = flags;
+            desc.items.reserve(menu_object.items.size());
+            for (const auto& item : menu_object.items)
+            {
+                ui_popup_menu_item ui_item{};
+                ui_item.id = item.id;
+                ui_item.separator = (item.type & MF_SEPARATOR) != 0;
+                ui_item.disabled = (item.state & (MF_GRAYED | MF_DISABLED)) != 0;
+                ui_item.checked = (item.state & MF_CHECKED) != 0;
+                ui_item.submenu = item.submenu != 0 || (item.type & MF_POPUP) != 0;
+                if (!ui_item.separator)
+                {
+                    ui_item.text = popup_menu_display_text(item.text);
+                }
+                desc.items.push_back(std::move(ui_item));
+            }
+            return desc;
+        }
+
+        struct default_window_proc_redirect
+        {
+            hwnd target{};
+            UINT message{};
+            uint64_t w_param{};
+            uint64_t l_param{};
+        };
+
+        uint64_t pack_screen_point(const int x, const int y)
+        {
+            return static_cast<uint64_t>(static_cast<uint16_t>(static_cast<uint32_t>(x) & 0xFFFFu)) |
+                   (static_cast<uint64_t>(static_cast<uint16_t>(static_cast<uint32_t>(y) & 0xFFFFu)) << 16);
+        }
+
+        std::optional<default_window_proc_redirect> get_default_window_proc_redirect(const syscall_context& c, const window& win,
+                                                                                     const UINT msg, const uint64_t l_param)
+        {
+            if (msg == WM_RBUTTONUP)
+            {
+                const auto client_x = static_cast<int16_t>(l_param & 0xFFFFu);
+                const auto client_y = static_cast<int16_t>((l_param >> 16) & 0xFFFFu);
+                const auto origin = c.proc.window_screen_origin(win);
+                const auto screen_x = origin.x + win.client_x_offset() + client_x;
+                const auto screen_y = origin.y + win.client_y_offset() + client_y;
+                return default_window_proc_redirect{.target = win.handle,
+                                                    .message = WM_CONTEXTMENU,
+                                                    .w_param = win.handle,
+                                                    .l_param = pack_screen_point(screen_x, screen_y)};
+            }
+            if (msg == WM_CONTEXTMENU && (win.style & WS_CHILD) != 0 && win.parent_handle != 0)
+            {
+                return default_window_proc_redirect{
+                    .target = win.parent_handle, .message = WM_CONTEXTMENU, .w_param = win.handle, .l_param = l_param};
+            }
+            return std::nullopt;
+        }
+
         bool focus_is_within_target(const process_context& proc, hwnd focused, const hwnd target)
         {
             for (size_t depth = 0; focused && depth < proc.windows.size(); ++depth)
@@ -6283,6 +6365,21 @@ namespace sogen
                     return {};
                 }
 
+                if (const auto redirect = get_default_window_proc_redirect(c, *win, msg, l_param))
+                {
+                    if (const auto* target = c.proc.windows.get(redirect->target); target && target->wnd_proc != 0)
+                    {
+                        message_call_state state{};
+                        state.window = hwnd;
+                        state.message = msg;
+                        state.result_info = result_info;
+                        state.dispatching_default_window_proc = true;
+                        dispatch_window_message(c, callback_id::NtUserMessageCall, std::move(state), *target, redirect->message,
+                                                redirect->w_param, redirect->l_param);
+                        return {};
+                    }
+                }
+
                 const auto result = handle_default_window_proc_message(c, *win, msg, w_param, l_param, ansi);
                 return write_message_call_result(c, result_info, result) ? TRUE : FALSE;
             }
@@ -6353,6 +6450,11 @@ namespace sogen
             {
                 complete_active_sent_window_message(c);
                 return continue_sent_message_wait(c, *c.thread().current_sent_message_wait());
+            }
+
+            if (state.dispatching_default_window_proc)
+            {
+                return write_message_call_result(c, state.result_info, 0) ? TRUE : FALSE;
             }
 
             if (state.min_max_info_alloc)
@@ -9522,6 +9624,50 @@ namespace sogen
             menu_item.state = (menu_item.state & ~MF_CHECKED) | (check & MF_CHECKED);
             menu_object->sync_guest_item(c.win_emu.memory, index);
             return static_cast<int32_t>(previous_state);
+        }
+
+        BOOL handle_NtUserTrackPopupMenuEx(const syscall_context& c, const hmenu menu, const UINT flags, const int x, const int y,
+                                           const hwnd owner, const emulator_pointer /*params*/)
+        {
+            auto* menu_object = c.proc.menus.get(menu);
+            if (!menu_object)
+            {
+                set_guest_last_error(c, 1401); // ERROR_INVALID_MENU_HANDLE
+                return FALSE;
+            }
+            auto* owner_window = c.proc.windows.get(owner);
+            if (!owner_window)
+            {
+                set_guest_last_error(c, 1400); // ERROR_INVALID_WINDOW_HANDLE
+                return FALSE;
+            }
+            if (menu_object->items.empty())
+            {
+                set_guest_last_error(c, 0);
+                return FALSE;
+            }
+
+            auto desc = make_popup_menu_desc(owner, flags, x, y, *menu_object);
+            const auto selected = c.win_emu.ui().track_popup_menu(desc);
+            const bool return_command = (flags & TPM_RETURNCMD) != 0;
+            if (selected && !return_command)
+            {
+                if (auto* target_thread = c.proc.find_thread_by_id(owner_window->thread_id))
+                {
+                    msg command{};
+                    command.window = owner;
+                    command.message = WM_COMMAND;
+                    command.wParam = *selected;
+                    command.lParam = 0;
+                    target_thread->post_message(c.win_emu, command);
+                }
+            }
+            set_guest_last_error(c, 0);
+            if (return_command)
+            {
+                return selected ? static_cast<BOOL>(*selected) : FALSE;
+            }
+            return TRUE;
         }
 
         BOOL handle_NtUserCreateCaret()

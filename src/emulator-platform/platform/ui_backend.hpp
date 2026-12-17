@@ -86,6 +86,25 @@ namespace sogen
         std::optional<std::string> text{};
     };
 
+    struct ui_popup_menu_item
+    {
+        uint32_t id{};
+        std::u16string text{};
+        bool disabled{};
+        bool checked{};
+        bool separator{};
+        bool submenu{};
+    };
+
+    struct ui_popup_menu_desc
+    {
+        hwnd owner{};
+        int32_t x{};
+        int32_t y{};
+        uint32_t flags{};
+        std::vector<ui_popup_menu_item> items{};
+    };
+
     struct ui_event
     {
         hwnd window{};
@@ -242,6 +261,12 @@ namespace sogen
         // Replace the host clipboard with guest text, or clear it when text is null.
         virtual void set_clipboard_text(std::optional<std::string> /*text*/)
         {
+        }
+
+        // Show a modal popup menu and return the selected item id, or nullopt if it was canceled.
+        virtual std::optional<uint32_t> track_popup_menu(const ui_popup_menu_desc& /*desc*/)
+        {
+            return std::nullopt;
         }
     };
 

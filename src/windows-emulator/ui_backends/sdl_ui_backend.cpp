@@ -1849,7 +1849,366 @@ namespace sogen
                 });
             }
 
+            std::optional<uint32_t> track_popup_menu(const ui_popup_menu_desc& desc) override
+            {
+                return this->run_sync([this, desc] { return this->track_popup_menu_impl(desc); });
+            }
+
           private:
+            std::optional<uint32_t> track_popup_menu_impl(const ui_popup_menu_desc& desc)
+            {
+                if (!this->ensure_initialized() || desc.items.empty())
+                {
+                    return std::nullopt;
+                }
+                auto* owner_state = this->resolve_window(this->get_top_level_ancestor(desc.owner));
+                if (!owner_state || !owner_state->window)
+                {
+                    return std::nullopt;
+                }
+
+                constexpr float menu_scale = 2.0f;
+                constexpr int font_width = SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE;
+                constexpr int font_height = SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE;
+                constexpr float padding_x = 8.0f;
+                constexpr float row_height = font_height + 8.0f;
+                constexpr float separator_height = 7.0f;
+                constexpr float top_padding = 4.0f;
+                constexpr float bottom_padding = 4.0f;
+                constexpr float marker_width = 12.0f;
+
+                bool has_checked = false;
+                bool has_submenu = false;
+                size_t max_label_length = 0;
+                std::vector<std::string> labels{};
+                labels.reserve(desc.items.size());
+                for (const auto& item : desc.items)
+                {
+                    if (item.separator)
+                    {
+                        labels.emplace_back();
+                        continue;
+                    }
+                    std::string label{};
+                    label.reserve(item.text.size());
+                    for (const auto character : item.text)
+                    {
+                        if (character >= u' ' && character <= u'~')
+                        {
+                            label.push_back(static_cast<char>(character));
+                        }
+                        else if (character > u'~')
+                        {
+                            label.push_back('?');
+                        }
+                    }
+                    max_label_length = std::max(max_label_length, label.size());
+                    has_checked |= item.checked;
+                    has_submenu |= item.submenu;
+                    labels.push_back(std::move(label));
+                }
+
+                const float marker_column = has_checked ? marker_width : 0.0f;
+                const float arrow_column = has_submenu ? marker_width : 0.0f;
+                const float logical_width =
+                    std::max(80.0f, static_cast<float>(max_label_length) * font_width + padding_x * 2.0f + marker_column + arrow_column);
+
+                struct row_geometry
+                {
+                    size_t index{};
+                    float top{};
+                    float bottom{};
+                };
+
+                std::vector<row_geometry> rows{};
+                rows.reserve(desc.items.size());
+                float row_top = top_padding;
+                for (size_t i = 0; i < desc.items.size(); ++i)
+                {
+                    const float height = desc.items[i].separator ? separator_height : row_height;
+                    rows.push_back({.index = i, .top = row_top, .bottom = row_top + height});
+                    row_top += height;
+                }
+                const float logical_height = row_top + bottom_padding;
+                const int pixel_width = std::max(1, static_cast<int>(logical_width * menu_scale));
+                const int pixel_height = std::max(1, static_cast<int>(logical_height * menu_scale));
+
+                auto screen_x = desc.x;
+                auto screen_y = desc.y;
+                if ((desc.flags & TPM_CENTERALIGN) != 0)
+                {
+                    screen_x -= pixel_width / 2;
+                }
+                else if ((desc.flags & TPM_RIGHTALIGN) != 0)
+                {
+                    screen_x -= pixel_width;
+                }
+                if ((desc.flags & TPM_VCENTERALIGN) != 0)
+                {
+                    screen_y -= pixel_height / 2;
+                }
+                else if ((desc.flags & TPM_BOTTOMALIGN) != 0)
+                {
+                    screen_y -= pixel_height;
+                }
+
+                const auto& owner_desc = owner_state->desc;
+                const auto offset_x = screen_x - (owner_desc.rect.left + owner_desc.client_insets.left);
+                const auto offset_y = screen_y - (owner_desc.rect.top + owner_desc.client_insets.top);
+                auto* menu_window =
+                    SDL_CreatePopupWindow(owner_state->window, offset_x, offset_y, pixel_width, pixel_height, SDL_WINDOW_POPUP_MENU);
+                if (!menu_window)
+                {
+                    return std::nullopt;
+                }
+                auto* renderer = SDL_CreateRenderer(menu_window, nullptr);
+                if (!renderer)
+                {
+                    SDL_DestroyWindow(menu_window);
+                    return std::nullopt;
+                }
+                const auto cleanup = utils::finally([&] {
+                    SDL_DestroyRenderer(renderer);
+                    SDL_DestroyWindow(menu_window);
+                });
+                const auto menu_window_id = SDL_GetWindowID(menu_window);
+
+                const auto is_selectable = [&](const int index) {
+                    if (index < 0 || static_cast<size_t>(index) >= desc.items.size())
+                    {
+                        return false;
+                    }
+                    const auto& item = desc.items[static_cast<size_t>(index)];
+                    return !item.separator && !item.disabled;
+                };
+                const auto hit_test = [&](const float window_x, const float window_y) {
+                    const float x = window_x / menu_scale;
+                    const float y = window_y / menu_scale;
+                    if (x < 0.0f || x > logical_width || y < 0.0f || y > logical_height)
+                    {
+                        return -1;
+                    }
+                    for (const auto& row : rows)
+                    {
+                        if (y >= row.top && y < row.bottom)
+                        {
+                            return is_selectable(static_cast<int>(row.index)) ? static_cast<int>(row.index) : -1;
+                        }
+                    }
+                    return -1;
+                };
+                const auto next_selectable = [&](int current, const int direction) {
+                    const auto count = static_cast<int>(desc.items.size());
+                    for (int step = 0; step < count; ++step)
+                    {
+                        current = (current + direction + count) % count;
+                        if (is_selectable(current))
+                        {
+                            return current;
+                        }
+                    }
+                    return -1;
+                };
+
+                int highlighted = -1;
+                bool had_focus = false;
+                bool redraw = true;
+                const auto draw = [&] {
+                    SDL_SetRenderScale(renderer, menu_scale, menu_scale);
+                    SDL_SetRenderDrawColor(renderer, 245, 245, 245, 255);
+                    SDL_RenderClear(renderer);
+                    SDL_SetRenderDrawColor(renderer, 120, 120, 120, 255);
+                    const SDL_FRect border{.x = 0.5f, .y = 0.5f, .w = logical_width - 1.0f, .h = logical_height - 1.0f};
+                    SDL_RenderRect(renderer, &border);
+
+                    for (const auto& row : rows)
+                    {
+                        const auto& item = desc.items[row.index];
+                        if (item.separator)
+                        {
+                            SDL_SetRenderDrawColor(renderer, 180, 180, 180, 255);
+                            const float middle = (row.top + row.bottom) / 2.0f;
+                            SDL_RenderLine(renderer, padding_x, middle, logical_width - padding_x, middle);
+                            continue;
+                        }
+                        const bool active = static_cast<int>(row.index) == highlighted;
+                        if (active)
+                        {
+                            const SDL_FRect highlight{.x = 1.0f, .y = row.top, .w = logical_width - 2.0f, .h = row.bottom - row.top};
+                            SDL_SetRenderDrawColor(renderer, 0, 102, 204, 255);
+                            SDL_RenderFillRect(renderer, &highlight);
+                        }
+                        const uint8_t color = active ? 255 : (item.disabled ? 140 : 20);
+                        SDL_SetRenderDrawColor(renderer, color, color, color, 255);
+                        const float text_y = row.top + (row_height - font_height) / 2.0f;
+                        if (item.checked)
+                        {
+                            SDL_RenderDebugText(renderer, padding_x, text_y, "*");
+                        }
+                        SDL_RenderDebugText(renderer, padding_x + marker_column, text_y, labels[row.index].c_str());
+                        if (item.submenu)
+                        {
+                            SDL_RenderDebugText(renderer, logical_width - padding_x - font_width, text_y, ">");
+                        }
+                    }
+                    SDL_RenderPresent(renderer);
+                };
+
+                std::optional<uint32_t> result{};
+                bool done = false;
+                draw();
+                while (!done)
+                {
+                    SDL_Event event{};
+                    if (!SDL_WaitEventTimeout(&event, 16))
+                    {
+                        if (redraw)
+                        {
+                            draw();
+                            redraw = false;
+                        }
+                        continue;
+                    }
+
+                    bool has_event = true;
+                    while (has_event)
+                    {
+                        switch (event.type)
+                        {
+                        case SDL_EVENT_QUIT:
+                            SDL_PushEvent(&event);
+                            result.reset();
+                            done = true;
+                            break;
+                        case SDL_EVENT_WINDOW_FOCUS_GAINED:
+                            if (event.window.windowID == menu_window_id)
+                            {
+                                had_focus = true;
+                            }
+                            break;
+                        case SDL_EVENT_WINDOW_FOCUS_LOST:
+                            if (event.window.windowID == menu_window_id && had_focus)
+                            {
+                                result.reset();
+                                done = true;
+                            }
+                            break;
+                        case SDL_EVENT_KEY_DOWN:
+                            if (event.key.windowID != menu_window_id)
+                            {
+                                break;
+                            }
+                            switch (event.key.key)
+                            {
+                            case SDLK_ESCAPE:
+                                result.reset();
+                                done = true;
+                                break;
+                            case SDLK_UP:
+                                highlighted = next_selectable(highlighted, -1);
+                                redraw = true;
+                                break;
+                            case SDLK_DOWN:
+                                highlighted = next_selectable(highlighted, 1);
+                                redraw = true;
+                                break;
+                            case SDLK_HOME:
+                                highlighted = next_selectable(-1, 1);
+                                redraw = true;
+                                break;
+                            case SDLK_END:
+                                highlighted = next_selectable(static_cast<int>(desc.items.size()), -1);
+                                redraw = true;
+                                break;
+                            case SDLK_RETURN:
+                            case SDLK_KP_ENTER:
+                                if (is_selectable(highlighted))
+                                {
+                                    result = desc.items[static_cast<size_t>(highlighted)].id;
+                                    done = true;
+                                }
+                                break;
+                            default:
+                                break;
+                            }
+                            break;
+                        case SDL_EVENT_MOUSE_MOTION:
+                            if (event.motion.windowID == menu_window_id)
+                            {
+                                const int index = hit_test(event.motion.x, event.motion.y);
+                                if (index != highlighted)
+                                {
+                                    highlighted = index;
+                                    redraw = true;
+                                }
+                            }
+                            break;
+                        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+                            if (event.button.windowID != menu_window_id)
+                            {
+                                result.reset();
+                                done = true;
+                                break;
+                            }
+                            if (event.button.button == SDL_BUTTON_LEFT ||
+                                (event.button.button == SDL_BUTTON_RIGHT && (desc.flags & TPM_RIGHTBUTTON) != 0))
+                            {
+                                const int index = hit_test(event.button.x, event.button.y);
+                                if (index >= 0)
+                                {
+                                    highlighted = index;
+                                    redraw = true;
+                                }
+                                else if (event.button.x < 0 || event.button.y < 0 || event.button.x > pixel_width ||
+                                         event.button.y > pixel_height)
+                                {
+                                    result.reset();
+                                    done = true;
+                                }
+                            }
+                            break;
+                        case SDL_EVENT_MOUSE_BUTTON_UP:
+                            if (event.button.windowID != menu_window_id)
+                            {
+                                result.reset();
+                                done = true;
+                                break;
+                            }
+                            if (event.button.button == SDL_BUTTON_LEFT ||
+                                (event.button.button == SDL_BUTTON_RIGHT && (desc.flags & TPM_RIGHTBUTTON) != 0))
+                            {
+                                const int index = hit_test(event.button.x, event.button.y);
+                                if (index >= 0)
+                                {
+                                    result = desc.items[static_cast<size_t>(index)].id;
+                                    done = true;
+                                }
+                                else if (event.button.x < 0 || event.button.y < 0 || event.button.x > pixel_width ||
+                                         event.button.y > pixel_height)
+                                {
+                                    result.reset();
+                                    done = true;
+                                }
+                            }
+                            break;
+                        default:
+                            break;
+                        }
+                        if (done)
+                        {
+                            break;
+                        }
+                        has_event = SDL_PollEvent(&event);
+                    }
+                    if (redraw && !done)
+                    {
+                        draw();
+                        redraw = false;
+                    }
+                }
+                return result;
+            }
+
             struct cursor_deleter
             {
                 void operator()(SDL_Cursor* cursor) const

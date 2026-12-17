@@ -734,3 +734,37 @@ win32k-callback effort.
   `WM_RBUTTONUP -> WM_CONTEXTMENU` generation (the `WM_CONTEXTMENU` constant/message is absent).
   Evenicle imports `CreatePopupMenu`/`AppendMenuA`/`TrackPopupMenu`. A host-drawn popup menu and
   modal selection loop remain to be implemented.
+
+## UPDATE 2026-12-17 — popup and context menus
+### Syscall and default window procedure
+- Guest `user32.TrackPopupMenu` fills in the reserved argument and forwards to
+  `NtUserTrackPopupMenuEx`; `TrackPopupMenuEx` tail-jumps to `win32u!NtUserTrackPopupMenuEx`.
+  The syscall takes six arguments `(hmenu, flags, x, y, hwnd, TPMPARAMS*)` (64-bit `0x15a9`
+  syscall stub; 32-bit stdcall stub returns with `ret 0x18`). Wine's `win32u` menu tracking models
+  the same contract: invalid menu -> `ERROR_INVALID_MENU_HANDLE` (1401), invalid owner window ->
+  `ERROR_INVALID_WINDOW_HANDLE` (1400), empty popup -> failure, success clears last error.
+- `handle_NtUserTrackPopupMenuEx` builds a `ui_popup_menu_desc` from the guest menu object,
+  preserving item ids, text, separators, disabled/grayed and checked state and submenu markers.
+  It calls `ui_backend::track_popup_menu`; with `TPM_RETURNCMD` it returns the selected id (0 on
+  cancel), otherwise it returns TRUE and posts `WM_COMMAND` (`wParam = id`, `lParam = 0`) to the
+  owner window, as Windows/Wine do.
+- `NtUserMessageCall(FNID_DEFWINDOW)` now emulates the default-procedure context-menu generation.
+  `WM_RBUTTONUP` synchronously sends `WM_CONTEXTMENU` to the same window with `wParam = hwnd` and
+  `lParam = MAKELPARAM(ClientToScreen(x), ClientToScreen(y))`; the default `WM_CONTEXTMENU` path
+  forwards a child window's message to its parent. Both default-proc paths return 0.
+- `message_call_state` preserves the completion state across these nested window-procedure
+  callbacks.
+
+### Host popup menu
+- `ui_backend` gains `track_popup_menu(ui_popup_menu_desc) -> optional<uint32_t>`, replacing the
+  base no-op behavior with cancellation for backends without menu support.
+- The SDL backend runs the menu on the UI thread via `run_sync`, creating a modal
+  `SDL_WINDOW_POPUP_MENU` child of the owner's host window at the requested emulated screen
+  position (honoring horizontal/vertical alignment flags). It draws a flat list with the SDL
+  debug font at 2x scale, separators, checked markers, disabled styling, hover/keyboard
+  highlighting, arrow keys/Home/End/Enter/Escape, mouse selection and click-outside/focus-loss
+  cancellation. It returns the selected item id or nullopt.
+- Known gaps: submenu items display a marker but are not expanded yet; menu notification messages
+  (`WM_INITMENUPOPUP`, `WM_UNINITMENUPOPUP`, `WM_ENTERMENULOOP`, `WM_EXITMENULOOP`,
+  `WM_MENUSELECT`) and the default caption system menu are not sent/implemented. Flat popup menus
+  (the form used by Evenicle's imported `TrackPopupMenu` sites) are supported end to end.
