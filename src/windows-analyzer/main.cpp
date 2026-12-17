@@ -711,12 +711,12 @@ namespace sogen
                                                                     : get_x86_64_emulator_backend_from_environment();
         }
 
-        // Under HVF, precision turns every guest instruction into a VM exit, so it defaults off there. Umi also
-        // leaves translated code before every instruction, but the analyzer keeps precision for instruction-level
-        // callbacks. Multi-vCPU runs default it off because precision requires one vCPU. Reproducible runs keep it on
-        // every backend because their clock advances with the executed instruction count. Without --backend the
-        // backend comes from the environment, and which environment answers depends on the guest machine, so a run
-        // whose machine is not known yet keeps precision.
+        // Under HVF, precision turns every guest instruction into a VM exit, and FEX's per-instruction host call is
+        // comparably slow, so it defaults off for both. Umi also leaves translated code before every instruction, but
+        // the analyzer keeps precision for instruction-level callbacks. Multi-vCPU runs default it off because precision
+        // requires one vCPU. Reproducible runs keep it on every backend because their clock advances with the executed
+        // instruction count. Without --backend the backend comes from the environment, and which environment answers
+        // depends on the guest machine, so a run whose machine is not known yet keeps precision.
         bool uses_instruction_precision(const analysis_options& options, const std::optional<PEMachineType> machine)
         {
             if (options.instruction_precision)
@@ -736,7 +736,7 @@ namespace sogen
 
             const auto backend = options.backend ? *options.backend : backend_from_environment_for(*machine);
 
-            return backend != backend_type::hvf;
+            return backend != backend_type::hvf && backend != backend_type::fex;
         }
 
 #ifdef __APPLE__
@@ -1351,7 +1351,7 @@ namespace sogen
                          "Let the process start child processes; without it creating one fails with STATUS_CHILD_PROCESS_BLOCKED, as "
                          "under Windows' child process policy");
             app.add_flag("--inst-precision,!--no-inst-precision", options.instruction_precision,
-                         "Enable or disable per-instruction precision (default: on, off on HVF or with multiple vCPUs unless "
+                         "Enable or disable per-instruction precision (default: on, off on HVF, FEX or with multiple vCPUs unless "
                          "--reproducible)");
             app.add_flag("--call-count", options.prepend_call_count, "Prefix function and syscall lines with a traced-call count");
 #ifndef OS_EMSCRIPTEN
