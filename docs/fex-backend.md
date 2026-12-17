@@ -70,8 +70,9 @@ inside this process, treating guest virtual addresses as host virtual addresses 
   runs the hooks, counts the budget, and can leave the block to stop or to follow a changed `rip`.
   Adding or removing a range drops the translated code there. With instruction precision on, the
   whole address space is covered, which costs a host call per guest instruction. In the hypervisor
-  mode each host call is a VM exit, about 90 times slower, so the analyzer leaves precision off for
-  `--backend hvf` unless `--inst-precision` is given.
+  mode each host call is a VM exit, about 90 times slower; in-process FEX is also much slower, so
+  the analyzer leaves precision off for `--backend hvf` and `--backend fex` unless `--inst-precision`
+  or `--reproducible` is given.
 - `cpuid`, `rdtsc` and `rdtscp` hooks make FEX translate those instructions to a `#UD` trap; the backend
   runs the hooks, or the native instruction when none skips it. A `#UD` from any other instruction
   goes to the `invalid` instruction hooks and then to the interrupt hooks.
