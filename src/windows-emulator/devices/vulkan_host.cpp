@@ -5701,6 +5701,7 @@ namespace sogen
         if (spoof_missing_features)
         {
             features2.features.fillModeNonSolid = VK_TRUE;
+            features2.features.geometryShader = VK_TRUE;
             features2.features.multiViewport = VK_TRUE;
             features2.features.shaderClipDistance = VK_TRUE;
             features2.features.shaderCullDistance = VK_TRUE;
