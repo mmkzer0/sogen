@@ -116,13 +116,49 @@ namespace sogen::test
             std::function<uint64_t()> call;
         };
 
+        class host_clipboard_ui_backend final : public ui_backend
+        {
+          public:
+            void set_event_sink(event_sink /*sink*/) override
+            {
+            }
+
+            void pump_events() override
+            {
+            }
+
+            std::optional<ui_clipboard_content> clipboard_content() const override
+            {
+                if (this->content.revision == 0)
+                {
+                    return std::nullopt;
+                }
+
+                return this->content;
+            }
+
+            void set_clipboard_text(std::optional<std::string> text) override
+            {
+                this->writes.push_back(std::move(text));
+                if (this->content.revision != 0)
+                {
+                    this->content.text = this->writes.back();
+                }
+            }
+
+            ui_clipboard_content content{};
+            std::vector<std::optional<std::string>> writes{};
+        };
+
         class ClipboardTest : public testing::Test
         {
           protected:
             void SetUp() override
             {
                 emulator_interfaces interfaces{};
-                interfaces.ui = std::make_unique<null_ui_backend>();
+                auto host_ui = std::make_unique<host_clipboard_ui_backend>();
+                this->ui = host_ui.get();
+                interfaces.ui = std::move(host_ui);
                 interfaces.audio = std::make_unique<null_audio_backend>();
                 interfaces.console = std::make_unique<null_console_backend>();
                 this->emu = std::make_unique<windows_emulator>(
@@ -376,6 +412,7 @@ namespace sogen::test
             }
 
             std::unique_ptr<windows_emulator> emu{};
+            host_clipboard_ui_backend* ui{};
             handle main_thread{};
             handle helper_thread{};
             uint64_t scratch{};
@@ -1152,5 +1189,129 @@ namespace sogen::test
 
         EXPECT_EQ(1, std::ranges::count(this->destroy_steps(this->window_a), wm_renderallformats));
         EXPECT_EQ(0u, syscalls::handle_NtUserGetClipboardOwner(this->context()));
+    }
+
+    TEST_F(ClipboardTest, HostClipboardTextIsImportedWhenTheGuestReadsIt)
+    {
+        const std::u16string import_text = u"H\u00E9llo, host!\r\n";
+        this->ui->content = {.revision = 1, .text = u16_to_u8(u"H\u00E9llo, host!\n")};
+
+        EXPECT_EQ(0u, syscalls::handle_NtUserGetClipboardOwner(this->context()));
+        EXPECT_EQ(1u, syscalls::handle_NtUserIsClipboardFormatAvailable(this->context(), cf_unicodetext));
+        EXPECT_EQ(1u, syscalls::handle_NtUserIsClipboardFormatAvailable(this->context(), cf_text));
+        const auto sequence = this->sequence();
+
+        ASSERT_EQ(1u, this->open(this->window_a));
+        EXPECT_EQ(sequence, this->sequence());
+        EXPECT_EQ((std::vector<uint32_t>{cf_unicodetext, cf_locale, cf_text, cf_oemtext}), this->enumerate());
+
+        const emulator_object<GETCLIPBDATA> request{this->emu->memory, this->scratch + 0x8300};
+        const auto handle = syscalls::handle_NtUserGetClipboardData(this->context(), cf_unicodetext, request);
+        ASSERT_NE(0u, handle);
+        EXPECT_EQ(cf_unicodetext, request.read().format);
+        EXPECT_NE(0, request.read().global_handle);
+
+        const auto needed = this->scratch_dwords(0x8400);
+        EXPECT_EQ(STATUS_BUFFER_TOO_SMALL, syscalls::handle_NtUserCreateLocalMemHandle(this->context(), handle, 0, 0, needed));
+        std::u16string expected_with_null = import_text;
+        expected_with_null.push_back(u'\0');
+        const auto byte_count = expected_with_null.size() * sizeof(char16_t);
+        ASSERT_EQ(byte_count, needed.read());
+        ASSERT_EQ(STATUS_SUCCESS, syscalls::handle_NtUserCreateLocalMemHandle(this->context(), handle, this->scratch + 0xA100,
+                                                                              static_cast<uint32_t>(byte_count), {this->emu->memory, 0}));
+
+        std::u16string actual(expected_with_null.size(), u'\0');
+        this->emu->memory.read_memory(this->scratch + 0xA100, actual.data(), byte_count);
+        EXPECT_EQ(expected_with_null, actual);
+        ASSERT_EQ(1u, this->close());
+        EXPECT_EQ(sequence, this->sequence());
+    }
+
+    TEST_F(ClipboardTest, GuestClipboardTextIsPublishedToTheHost)
+    {
+        const auto convert = [&](const std::vector<std::byte>& bytes) {
+            this->emu->memory.write_memory(this->scratch + 0xA000, bytes.data(), bytes.size());
+            return syscalls::handle_NtUserConvertMemHandle(this->context(), this->scratch + 0xA000, static_cast<uint32_t>(bytes.size()));
+        };
+        const auto publish = [&](const uint32_t format, const std::vector<std::byte>& bytes) {
+            const auto handle = convert(bytes);
+            EXPECT_NE(0u, handle);
+            EXPECT_EQ(1u, this->open(this->window_a));
+            EXPECT_EQ(1u, this->empty());
+            EXPECT_EQ(1u, this->set(format, handle));
+            EXPECT_EQ(1u, this->close());
+        };
+
+        const std::u16string wide = u"Sogen clipboard \u2603\r\nline";
+        std::u16string wide_with_null = wide;
+        wide_with_null.push_back(u'\0');
+        std::vector<std::byte> wide_bytes(wide_with_null.size() * sizeof(char16_t));
+        std::memcpy(wide_bytes.data(), wide_with_null.data(), wide_bytes.size());
+        publish(cf_unicodetext, wide_bytes);
+        ASSERT_EQ(1u, this->ui->writes.size());
+        EXPECT_EQ(std::optional<std::string>{u16_to_u8(u"Sogen clipboard \u2603\nline")}, this->ui->writes.back());
+
+        const std::string ansi = "caf\xE9";
+        std::vector<std::byte> ansi_bytes{};
+        ansi_bytes.reserve(ansi.size() + 1);
+        for (const auto ch : ansi)
+        {
+            ansi_bytes.push_back(static_cast<std::byte>(ch));
+        }
+        ansi_bytes.push_back(std::byte{0});
+        publish(cf_text, ansi_bytes);
+        ASSERT_EQ(2u, this->ui->writes.size());
+        EXPECT_EQ(std::optional<std::string>{u16_to_u8(u"caf\u00E9")}, this->ui->writes.back());
+
+        EXPECT_EQ(1u, this->open(this->window_a));
+        EXPECT_EQ(1u, this->empty());
+        EXPECT_EQ(1u, this->set(cf_bitmap, 0x1000));
+        EXPECT_EQ(1u, this->close());
+        ASSERT_EQ(3u, this->ui->writes.size());
+        EXPECT_FALSE(this->ui->writes.back().has_value());
+    }
+
+    TEST_F(ClipboardTest, HostClipboardRevisionChangesReplaceTheGuestClipboard)
+    {
+        this->ui->content = {.revision = 1, .text = std::string{"first"}};
+        EXPECT_EQ(1u, syscalls::handle_NtUserIsClipboardFormatAvailable(this->context(), cf_unicodetext));
+
+        const std::u16string guest_text = u"guest";
+        std::u16string guest_with_null = guest_text;
+        guest_with_null.push_back(u'\0');
+        std::vector<std::byte> bytes(guest_with_null.size() * sizeof(char16_t));
+        std::memcpy(bytes.data(), guest_with_null.data(), bytes.size());
+        this->emu->memory.write_memory(this->scratch + 0xA000, bytes.data(), bytes.size());
+        const auto handle =
+            syscalls::handle_NtUserConvertMemHandle(this->context(), this->scratch + 0xA000, static_cast<uint32_t>(bytes.size()));
+        ASSERT_NE(0u, handle);
+        ASSERT_EQ(1u, this->open(this->window_a));
+        ASSERT_EQ(1u, this->empty());
+        ASSERT_EQ(1u, this->set(cf_unicodetext, handle));
+        ASSERT_EQ(1u, this->close());
+        EXPECT_EQ(1u, this->ui->content.revision);
+        EXPECT_EQ(std::optional<std::string>{u16_to_u8(guest_text)}, this->ui->content.text);
+
+        ASSERT_EQ(1u, this->open(0));
+        EXPECT_EQ(this->window_a, syscalls::handle_NtUserGetClipboardOwner(this->context()));
+        ASSERT_EQ(1u, this->close());
+
+        this->ui->content = {.revision = 2, .text = std::optional<std::string>{"external"}};
+        EXPECT_EQ(0u, syscalls::handle_NtUserGetClipboardOwner(this->context()));
+        EXPECT_EQ(1u, syscalls::handle_NtUserIsClipboardFormatAvailable(this->context(), cf_unicodetext));
+        ASSERT_EQ(1u, this->open(this->window_a));
+        const emulator_object<GETCLIPBDATA> request{this->emu->memory, this->scratch + 0x8300};
+        const auto external_handle = syscalls::handle_NtUserGetClipboardData(this->context(), cf_unicodetext, request);
+        ASSERT_NE(0u, external_handle);
+        const auto needed = this->scratch_dwords(0x8400);
+        ASSERT_EQ(STATUS_BUFFER_TOO_SMALL, syscalls::handle_NtUserCreateLocalMemHandle(this->context(), external_handle, 0, 0, needed));
+        std::u16string external_with_null = u"external";
+        external_with_null.push_back(u'\0');
+        ASSERT_EQ(external_with_null.size() * sizeof(char16_t), needed.read());
+        ASSERT_EQ(STATUS_SUCCESS, syscalls::handle_NtUserCreateLocalMemHandle(this->context(), external_handle, this->scratch + 0xA100,
+                                                                              needed.read(), {this->emu->memory, 0}));
+        std::u16string actual(external_with_null.size(), u'\0');
+        this->emu->memory.read_memory(this->scratch + 0xA100, actual.data(), needed.read());
+        EXPECT_EQ(external_with_null, actual);
     }
 }

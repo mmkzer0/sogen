@@ -867,6 +867,10 @@ namespace sogen
                         break;
                     }
 
+                    case SDL_EVENT_CLIPBOARD_UPDATE:
+                        this->refresh_host_clipboard();
+                        break;
+
                     case SDL_EVENT_KEY_DOWN: {
                         const auto guest = this->resolve_guest(event.key.windowID);
                         if (guest == 0)
@@ -1814,6 +1818,37 @@ namespace sogen
                 });
             }
 
+            std::optional<ui_clipboard_content> clipboard_content() const override
+            {
+                const std::lock_guard lock(this->clipboard_mutex_);
+                if (this->host_clipboard_.revision == 0)
+                {
+                    return std::nullopt;
+                }
+
+                return this->host_clipboard_;
+            }
+
+            void set_clipboard_text(std::optional<std::string> text) override
+            {
+                if (text && text->empty())
+                {
+                    text.reset();
+                }
+
+                const auto value = std::make_shared<std::optional<std::string>>(std::move(text));
+                this->queue_or_run([this, value] {
+                    const bool stored = *value ? SDL_SetClipboardText((*value)->c_str()) : SDL_ClearClipboardData();
+                    if (!stored)
+                    {
+                        return;
+                    }
+
+                    const std::lock_guard lock(this->clipboard_mutex_);
+                    this->host_clipboard_.text = *value;
+                });
+            }
+
           private:
             struct cursor_deleter
             {
@@ -1974,9 +2009,40 @@ namespace sogen
                 {
                     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
                     this->initialized_ = SDL_InitSubSystem(SDL_INIT_VIDEO);
+                    if (this->initialized_)
+                    {
+                        this->refresh_host_clipboard();
+                    }
                 }
 
                 return this->initialized_;
+            }
+
+            void refresh_host_clipboard()
+            {
+                std::optional<std::string> text{};
+                if (SDL_HasClipboardText())
+                {
+                    if (char* value = SDL_GetClipboardText())
+                    {
+                        text = value;
+                        SDL_free(value);
+                    }
+                }
+
+                if (text && text->empty())
+                {
+                    text.reset();
+                }
+
+                const std::lock_guard lock(this->clipboard_mutex_);
+                if (this->host_clipboard_.revision != 0 && text == this->host_clipboard_.text)
+                {
+                    return;
+                }
+
+                this->host_clipboard_.text = std::move(text);
+                ++this->host_clipboard_.revision;
             }
 
             window_state* resolve_window(const hwnd window)
@@ -2431,6 +2497,8 @@ namespace sogen
             std::map<SDL_SystemCursor, std::unique_ptr<SDL_Cursor, cursor_deleter>> system_cursors_{};
             std::atomic<uint64_t> cursor_generation_{};
             std::atomic<uint64_t> presentation_generation_{};
+            mutable std::mutex clipboard_mutex_{};
+            ui_clipboard_content host_clipboard_{};
             std::array<bool, SDL_SCANCODE_COUNT> key_down_{};
             std::array<std::chrono::steady_clock::time_point, SDL_SCANCODE_COUNT> key_down_since_{};
             std::vector<pending_key_release> pending_key_releases_{};

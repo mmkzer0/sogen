@@ -78,6 +78,91 @@ namespace sogen
                 }
             }
 
+            std::optional<std::u16string> host_to_guest_text(const std::optional<std::string>& text)
+            {
+                if (!text)
+                {
+                    return std::nullopt;
+                }
+
+                const auto source = u8_to_u16(*text);
+                std::u16string normalized{};
+                normalized.reserve(source.size());
+                for (size_t i = 0; i < source.size(); ++i)
+                {
+                    const auto ch = source[i];
+                    if (ch == u'\r')
+                    {
+                        normalized.push_back(u'\r');
+                        if (i + 1 < source.size() && source[i + 1] == u'\n')
+                        {
+                            ++i;
+                        }
+                        normalized.push_back(u'\n');
+                    }
+                    else if (ch == u'\n')
+                    {
+                        normalized.push_back(u'\r');
+                        normalized.push_back(u'\n');
+                    }
+                    else
+                    {
+                        normalized.push_back(ch);
+                    }
+                }
+
+                return normalized;
+            }
+
+            std::string guest_to_host_text(const std::u16string_view text)
+            {
+                std::u16string normalized{};
+                normalized.reserve(text.size());
+                for (size_t i = 0; i < text.size(); ++i)
+                {
+                    const auto ch = text[i];
+                    if (ch == u'\r')
+                    {
+                        if (i + 1 < text.size() && text[i + 1] == u'\n')
+                        {
+                            ++i;
+                        }
+                        normalized.push_back(u'\n');
+                    }
+                    else
+                    {
+                        normalized.push_back(ch);
+                    }
+                }
+
+                return u16_to_u8(normalized);
+            }
+
+            void sync_host_clipboard(const syscall_context& c)
+            {
+                auto& clipboard = live_clipboard(c);
+                if (clipboard.opening)
+                {
+                    return;
+                }
+
+                const auto host = c.win_emu.ui().clipboard_content();
+                if (!host || host->revision == clipboard.host_clipboard_revision)
+                {
+                    return;
+                }
+
+                clipboard.host_clipboard_revision = host->revision;
+                clipboard.replace_with_text(host_to_guest_text(host->text));
+                post_clipboard_update(c, clipboard.entries.size());
+            }
+
+            void publish_guest_clipboard(const syscall_context& c)
+            {
+                const auto text = c.proc.clipboard.text();
+                c.win_emu.ui().set_clipboard_text(text ? std::optional<std::string>{guest_to_host_text(*text)} : std::nullopt);
+            }
+
             bool viewer_notification_in_progress(const syscall_context& c)
             {
                 const auto* thread = c.proc.find_thread_by_id(c.proc.clipboard.notifying_thread);
@@ -120,6 +205,7 @@ namespace sogen
 
         uint32_t handle_NtUserGetClipboardSequenceNumber(const syscall_context& c)
         {
+            sync_host_clipboard(c);
             return c.proc.clipboard.sequence_number;
         }
 
@@ -140,6 +226,8 @@ namespace sogen
                     return FALSE;
                 }
             }
+
+            sync_host_clipboard(c);
 
             if (!live_clipboard(c).open(window, c.thread().id))
             {
@@ -163,9 +251,13 @@ namespace sogen
                 return FALSE;
             }
 
-            if (clipboard->close() && !notify_viewer(c, callback_id::NtUserCloseClipboard, {}))
+            if (clipboard->close())
             {
-                post_clipboard_update(c, clipboard->entries.size());
+                publish_guest_clipboard(c);
+                if (!notify_viewer(c, callback_id::NtUserCloseClipboard, {}))
+                {
+                    post_clipboard_update(c, clipboard->entries.size());
+                }
             }
 
             return TRUE;
@@ -334,11 +426,13 @@ namespace sogen
 
         BOOL handle_NtUserIsClipboardFormatAvailable(const syscall_context& c, const uint32_t format)
         {
+            sync_host_clipboard(c);
             return c.proc.clipboard.find(format) != nullptr;
         }
 
         int32_t handle_NtUserCountClipboardFormats(const syscall_context& c)
         {
+            sync_host_clipboard(c);
             return static_cast<int32_t>(c.proc.clipboard.entries.size());
         }
 
@@ -355,6 +449,8 @@ namespace sogen
                 set_guest_last_error(c, error_noaccess);
                 return 0;
             }
+
+            sync_host_clipboard(c);
 
             const auto& clipboard = c.proc.clipboard;
             if (clipboard.entries.empty())
@@ -426,6 +522,7 @@ namespace sogen
 
         hwnd handle_NtUserGetClipboardOwner(const syscall_context& c)
         {
+            sync_host_clipboard(c);
             return existing_window(c, c.proc.clipboard.owner);
         }
 
@@ -477,6 +574,8 @@ namespace sogen
         BOOL handle_NtUserGetUpdatedClipboardFormats(const syscall_context& c, const emulator_pointer formats, const uint32_t count,
                                                      const emulator_object<uint32_t> returned)
         {
+            sync_host_clipboard(c);
+
             if (!returned)
             {
                 set_guest_last_error(c, error_noaccess);

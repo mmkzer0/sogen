@@ -80,6 +80,12 @@ namespace sogen
         int32_t bottom{};
     };
 
+    struct ui_clipboard_content
+    {
+        uint64_t revision{};
+        std::optional<std::string> text{};
+    };
+
     struct ui_event
     {
         hwnd window{};
@@ -224,6 +230,17 @@ namespace sogen
         // receiving deltas at the edge of the clip rectangle, as raw input does on Windows. Relative without a
         // rectangle captures the cursor in the window.
         virtual void set_cursor_clip(const hwnd /*window*/, const std::optional<ui_rect>& /*screen_rect*/, const bool /*relative*/)
+        {
+        }
+
+        // Host clipboard text the guest clipboard imports. Backends without host clipboard access return nullopt.
+        virtual std::optional<ui_clipboard_content> clipboard_content() const
+        {
+            return std::nullopt;
+        }
+
+        // Replace the host clipboard with guest text, or clear it when text is null.
+        virtual void set_clipboard_text(std::optional<std::string> /*text*/)
         {
         }
     };

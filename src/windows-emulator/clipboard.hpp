@@ -5,6 +5,7 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 #include <serialization.hpp>
 
@@ -87,6 +88,7 @@ namespace sogen
     struct clipboard_state
     {
         uint32_t sequence_number{};
+        uint64_t host_clipboard_revision{};
         uint64_t owner{};
         std::optional<clipboard_opening> opening{};
         std::vector<clipboard_entry> entries{};
@@ -111,6 +113,9 @@ namespace sogen
 
         bool add_listener(uint64_t window);
         bool remove_listener(uint64_t window);
+
+        std::optional<std::u16string> text() const;
+        void replace_with_text(const std::optional<std::u16string>& text);
 
         void serialize(utils::buffer_serializer& buffer) const;
         void deserialize(utils::buffer_deserializer& buffer);

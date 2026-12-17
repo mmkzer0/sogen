@@ -313,9 +313,81 @@ namespace sogen
         return std::erase(this->listeners, window) != 0;
     }
 
+    std::optional<std::u16string> clipboard_state::text() const
+    {
+        constexpr std::array text_formats{clipboard_format::unicode_text, clipboard_format::text, clipboard_format::oem_text};
+        for (const auto format : text_formats)
+        {
+            const auto* entry = this->find(format);
+            if (!entry || entry->synthesized || !entry->memory_handle)
+            {
+                continue;
+            }
+
+            const auto* contents = this->memory(entry->handle);
+            if (!contents)
+            {
+                continue;
+            }
+
+            if (format == clipboard_format::unicode_text)
+            {
+                std::u16string text(contents->size() / sizeof(char16_t), u'\0');
+                if (!text.empty())
+                {
+                    std::memcpy(text.data(), contents->data(), text.size() * sizeof(char16_t));
+                }
+
+                if (const auto terminator = text.find(u'\0'); terminator != std::u16string::npos)
+                {
+                    text.resize(terminator);
+                }
+
+                return text;
+            }
+
+            std::string narrow(contents->size(), '\0');
+            if (!narrow.empty())
+            {
+                std::memcpy(narrow.data(), contents->data(), narrow.size());
+            }
+
+            if (const auto terminator = narrow.find('\0'); terminator != std::string::npos)
+            {
+                narrow.resize(terminator);
+            }
+
+            return cp1252_to_u16(narrow);
+        }
+
+        return std::nullopt;
+    }
+
+    void clipboard_state::replace_with_text(const std::optional<std::u16string>& text)
+    {
+        this->empty();
+        this->owner = 0;
+
+        if (text)
+        {
+            std::vector<std::byte> contents((text->size() + 1) * sizeof(char16_t));
+            if (!text->empty())
+            {
+                std::memcpy(contents.data(), text->data(), text->size() * sizeof(char16_t));
+            }
+
+            const auto handle = this->store_memory(std::move(contents));
+            this->set(clipboard_format::unicode_text, handle, true, false);
+        }
+
+        this->synthesize(text_sources, text_group);
+        this->modified = false;
+    }
+
     void clipboard_state::serialize(utils::buffer_serializer& buffer) const
     {
         buffer.write(this->sequence_number);
+        buffer.write(this->host_clipboard_revision);
         buffer.write(this->owner);
         buffer.write_optional(this->opening);
         buffer.write_vector(this->entries);
@@ -331,6 +403,7 @@ namespace sogen
     void clipboard_state::deserialize(utils::buffer_deserializer& buffer)
     {
         buffer.read(this->sequence_number);
+        buffer.read(this->host_clipboard_revision);
         buffer.read(this->owner);
         buffer.read_optional(this->opening);
         buffer.read_vector(this->entries);
