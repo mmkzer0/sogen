@@ -571,6 +571,11 @@ namespace sogen::icicle
             return true;
         }
 
+        bool supports_xsave() const override
+        {
+            return false;
+        }
+
         bool is_stop_thread_safe() const override
         {
             return true;

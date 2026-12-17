@@ -267,6 +267,11 @@ namespace sogen::test
 
     TEST_F(X8664BackendTest, XsaveAndXrstorRestoreSseRegisters)
     {
+        if (!machine->supports_xsave())
+        {
+            GTEST_SKIP() << "The " << machine->get_name() << " backend does not run XSAVE/XRSTOR";
+        }
+
         const std::array<uint64_t, 2> value{0x0123456789ABCDEF, 0xFEDCBA9876543210};
         machine->write_memory(data_address, value.data(), sizeof(value));
         machine->reg(x86_register::rbx, data_address);

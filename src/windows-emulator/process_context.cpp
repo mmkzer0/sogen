@@ -347,7 +347,14 @@ namespace sogen
             this->gdt_base = setup_gdt(win_emu.x64_emu(), win_emu.memory);
         }
 
-        this->kusd.setup(version, fake_env, win_emu.native_timestamp_counter_frequency(), win_emu.intercepts_timestamp_counter());
+        bool supports_xsave = true;
+        if (auto* x64 = dynamic_cast<x86_64_cpu*>(&emu.get_guest_cpu(0)))
+        {
+            supports_xsave = x64->supports_xsave();
+        }
+
+        this->kusd.setup(version, fake_env, win_emu.native_timestamp_counter_frequency(), win_emu.intercepts_timestamp_counter(),
+                         supports_xsave);
 
         if (auto* arm64 = dynamic_cast<arm64_cpu*>(&emu.get_guest_cpu(0)))
         {

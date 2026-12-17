@@ -29,7 +29,8 @@ namespace sogen
 
     namespace
     {
-        void setup_kusd(KUSER_SHARED_DATA64& kusd, const windows_version_manager& version, const fake_environment_config& fake_env)
+        void setup_kusd(KUSER_SHARED_DATA64& kusd, const windows_version_manager& version, const fake_environment_config& fake_env,
+                        const bool supports_xsave)
         {
             memset(reinterpret_cast<void*>(&kusd), 0, sizeof(kusd));
 
@@ -86,9 +87,12 @@ namespace sogen
             kusd.ActiveGroupCount = 0x01;
             kusd.TimeZoneBiasEffectiveStart.QuadPart = 0x01db276e654cb2ff;
             kusd.TimeZoneBiasEffectiveEnd.QuadPart = 0x01db280b8c3b2800;
-            kusd.XState.EnabledFeatures = 0x000000000000001f;
-            kusd.XState.EnabledVolatileFeatures = 0x000000000000000f;
-            kusd.XState.Size = 0x000003c0;
+            if (supports_xsave)
+            {
+                kusd.XState.EnabledFeatures = 0x000000000000001f;
+                kusd.XState.EnabledVolatileFeatures = 0x000000000000000f;
+                kusd.XState.Size = 0x000003c0;
+            }
             kusd.QpcData.QpcData = 0x0083;
             kusd.QpcData.QpcBypassEnabled = 0x83;
             kusd.QpcBias = 0x000000159530c4af;
@@ -107,7 +111,7 @@ namespace sogen
             kusd.ProcessorFeatures.arr[PF_NX_ENABLED] = 1;
             kusd.ProcessorFeatures.arr[PF_SSE3_INSTRUCTIONS_AVAILABLE] = 1;
             kusd.ProcessorFeatures.arr[PF_COMPARE_EXCHANGE128] = 1;
-            kusd.ProcessorFeatures.arr[PF_XSAVE_ENABLED] = 1;
+            kusd.ProcessorFeatures.arr[PF_XSAVE_ENABLED] = supports_xsave ? 1 : 0;
             kusd.ProcessorFeatures.arr[PF_SSSE3_INSTRUCTIONS_AVAILABLE] = 1;
             kusd.ProcessorFeatures.arr[PF_FASTFAIL_AVAILABLE] = 1;
 
@@ -303,9 +307,9 @@ namespace sogen
     }
 
     void kusd_mmio::setup(const windows_version_manager& version, const fake_environment_config& fake_env,
-                          const std::optional<uint64_t> tsc_frequency, const bool steady_time)
+                          const std::optional<uint64_t> tsc_frequency, const bool steady_time, const bool supports_xsave)
     {
-        setup_kusd(this->kusd_, version, fake_env);
+        setup_kusd(this->kusd_, version, fake_env, supports_xsave);
 
         // QpcBypassEnabled already asks ntdll for the hypervisor page; once there is one to read, QPC needs no syscall.
         const uint64_t counter_frequency = steady_time ? static_cast<uint64_t>(this->kusd_.QpcFrequency) : REFERENCE_TIME_FREQUENCY;
