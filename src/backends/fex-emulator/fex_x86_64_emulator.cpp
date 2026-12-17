@@ -2101,6 +2101,24 @@ namespace sogen::fex
         uint64_t armed_generation_apple_ = no_generation_apple;
 #endif
 
+        // Execution hooks are copied into this per-vCPU snapshot when execution_hooks_version_ changes, so the
+        // per-instruction callback runs them without taking tables_mutex_ or copying callbacks every time.
+        struct execution_hook_cache_entry
+        {
+            uint64_t start{};
+            uint64_t size{};
+            memory_execution_hook_callback callback{};
+        };
+
+        struct execution_hook_cache
+        {
+            uint64_t version{};
+            std::vector<execution_hook_cache_entry> range_hooks{};
+            std::unordered_map<uint64_t, std::vector<execution_hook_cache_entry>> address_hooks{};
+        };
+
+        execution_hook_cache execution_hooks_cache_{};
+
         uint64_t gdt_base_ = 0;
         uint32_t gdt_limit_ = 0;
         // 0x23: 32-bit code, 0x2B: data, 0x33: 64-bit code.
@@ -2596,6 +2614,7 @@ namespace sogen::fex
                 this->range_execution_hooks_.push_back(hook);
             }
             this->add_instruction_callback_range(address, size);
+            this->execution_hooks_version_.fetch_add(1, std::memory_order_release);
             return hook;
         }
 
@@ -4956,39 +4975,67 @@ namespace sogen::fex
 
             this->memory_execution_hooks_.erase(entry);
             this->remove_instruction_callback_range(start, size);
+            this->execution_hooks_version_.fetch_add(1, std::memory_order_release);
         }
 
-        std::vector<memory_execution_hook_callback> copy_execution_hooks_covering(const uint64_t address) const
+        void refresh_execution_hook_cache(fex_vcpu& vcpu)
         {
             const shared_tables_lock lock(this->tables_mutex_);
-            std::vector<memory_execution_hook_callback> callbacks{};
-            const auto collect = [&](const std::vector<emulator_hook*>& hooks) {
-                for (auto* hook : hooks)
+            auto& cache = vcpu.execution_hooks_cache_;
+            cache.version = this->execution_hooks_version_.load(std::memory_order_relaxed);
+            cache.range_hooks.clear();
+            cache.address_hooks.clear();
+
+            const auto append = [&](emulator_hook* hook, auto& hooks) {
+                const auto entry = this->memory_execution_hooks_.find(hook);
+                if (entry == this->memory_execution_hooks_.end())
                 {
-                    const auto entry = this->memory_execution_hooks_.find(hook);
-                    if (entry != this->memory_execution_hooks_.end() && address >= entry->second.start &&
-                        address - entry->second.start < entry->second.size)
-                    {
-                        callbacks.push_back(entry->second.callback);
-                    }
+                    return;
                 }
+
+                hooks.push_back({.start = entry->second.start, .size = entry->second.size, .callback = entry->second.callback});
             };
 
-            collect(this->range_execution_hooks_);
-            if (const auto by_address = this->execution_hooks_by_address_.find(address);
-                by_address != this->execution_hooks_by_address_.end())
+            for (auto* hook : this->range_execution_hooks_)
             {
-                collect(by_address->second);
+                append(hook, cache.range_hooks);
             }
 
-            return callbacks;
+            for (const auto& [address, hooks] : this->execution_hooks_by_address_)
+            {
+                auto& cached_hooks = cache.address_hooks[address];
+                for (auto* hook : hooks)
+                {
+                    append(hook, cached_hooks);
+                }
+            }
         }
 
         void run_execution_hooks(fex_vcpu& vcpu, const uint64_t address)
         {
-            for (const auto& callback : this->copy_execution_hooks_covering(address))
+            auto& cache = vcpu.execution_hooks_cache_;
+            if (cache.version != this->execution_hooks_version_.load(std::memory_order_acquire))
             {
-                callback(vcpu, address);
+                this->refresh_execution_hook_cache(vcpu);
+            }
+
+            for (const auto& hook : cache.range_hooks)
+            {
+                if (address >= hook.start && address - hook.start < hook.size)
+                {
+                    hook.callback(vcpu, address);
+                }
+            }
+
+            if (!cache.address_hooks.empty())
+            {
+                if (const auto it = cache.address_hooks.find(address); it != cache.address_hooks.end())
+                {
+                    for (const auto& hook : it->second)
+                    {
+                        hook.callback(vcpu, address);
+                    }
+                }
             }
         }
 
@@ -5016,7 +5063,7 @@ namespace sogen::fex
             }
 
             this->run_execution_hooks(vcpu, address);
-            return vcpu.stop_requested_ || vcpu.read_instruction_pointer() != address ? 1 : 0;
+            return vcpu.stop_requested_ || vcpu.cpu_state().rip != address ? 1 : 0;
         }
 
         // FEX compiles these to a #UD trap once one of them is hooked, so the hooks see every execution.
@@ -6550,6 +6597,7 @@ namespace sogen::fex
         std::map<emulator_hook*, execution_hook> memory_execution_hooks_;
         std::unordered_map<uint64_t, std::vector<emulator_hook*>> execution_hooks_by_address_;
         std::vector<emulator_hook*> range_execution_hooks_;
+        std::atomic<uint64_t> execution_hooks_version_{0};
         std::optional<size_t> instruction_budget_{};
         bool counts_instructions_ = false;
         std::vector<std::pair<uint64_t, uint64_t>> instruction_callback_ranges_;

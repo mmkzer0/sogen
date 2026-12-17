@@ -1438,7 +1438,7 @@ namespace sogen
         }
 
         thread.previous_ip = thread.current_ip;
-        thread.current_ip = vcpu.cpu.read_instruction_pointer();
+        thread.current_ip = address;
 
         if (!this->uses_section_first_execution_hooks())
         {
