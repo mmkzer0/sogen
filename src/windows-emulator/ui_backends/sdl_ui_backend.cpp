@@ -20,6 +20,21 @@ namespace sogen
     namespace
     {
 
+        constexpr bool macos_command_is_control()
+        {
+#ifdef __APPLE__
+            return true;
+#else
+            return false;
+#endif
+        }
+
+        bool control_modifier_down(const SDL_Keymod mod)
+        {
+            constexpr auto control_mask = static_cast<SDL_Keymod>(SDL_KMOD_CTRL | (macos_command_is_control() ? SDL_KMOD_GUI : 0));
+            return (mod & control_mask) != 0;
+        }
+
 #ifdef _WIN32
         void apply_application_icon(SDL_Window* window)
         {
@@ -304,9 +319,9 @@ namespace sogen
             case SDLK_RALT:
                 return VK_MENU;
             case SDLK_LGUI:
-                return VK_LWIN;
+                return macos_command_is_control() ? VK_CONTROL : VK_LWIN;
             case SDLK_RGUI:
-                return VK_RWIN;
+                return macos_command_is_control() ? VK_CONTROL : VK_RWIN;
             case SDLK_CAPSLOCK:
                 return VK_CAPITAL;
             case SDLK_GRAVE:
@@ -493,9 +508,10 @@ namespace sogen
                 case SDL_SCANCODE_RALT:
                     return {.scan_code = 0x38, .extended = true};
                 case SDL_SCANCODE_LGUI:
-                    return {.scan_code = 0x5B, .extended = true};
+                    return macos_command_is_control() ? scan_result{.scan_code = 0x1D} : scan_result{.scan_code = 0x5B, .extended = true};
                 case SDL_SCANCODE_RGUI:
-                    return {.scan_code = 0x5C, .extended = true};
+                    return macos_command_is_control() ? scan_result{.scan_code = 0x1D, .extended = true}
+                                                      : scan_result{.scan_code = 0x5C, .extended = true};
                 case SDL_SCANCODE_APPLICATION:
                     return {.scan_code = 0x5D, .extended = true};
 
@@ -859,7 +875,7 @@ namespace sogen
                         }
 
                         const auto keymod = event.key.mod;
-                        if (event.key.key == SDLK_S && (keymod & SDL_KMOD_CTRL) != 0 && (keymod & SDL_KMOD_ALT) != 0 &&
+                        if (event.key.key == SDLK_S && control_modifier_down(keymod) && (keymod & SDL_KMOD_ALT) != 0 &&
                             (keymod & SDL_KMOD_SHIFT) != 0 && this->snapshot_request_sink_)
                         {
                             if (!event.key.repeat)
@@ -909,7 +925,7 @@ namespace sogen
                         if (message == WM_KEYDOWN)
                         {
                             const key_modifiers modifiers{.shift = (event.key.mod & SDL_KMOD_SHIFT) != 0,
-                                                          .control = (event.key.mod & SDL_KMOD_CTRL) != 0,
+                                                          .control = control_modifier_down(event.key.mod),
                                                           .alt = (event.key.mod & SDL_KMOD_ALT) != 0,
                                                           .caps_lock = (event.key.mod & SDL_KMOD_CAPS) != 0};
                             const auto character = key_character(static_cast<uint32_t>(vk), modifiers);
