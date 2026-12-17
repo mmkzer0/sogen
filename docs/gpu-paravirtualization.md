@@ -369,6 +369,15 @@ plus the surrounding calls needed to actually use them:
   software rasterizer without `geometryShader`) sees its real capabilities, and whatever the guest
   requests reaches it unmodified — `vkCreateDevice` fails there exactly as it would without the shim.
 
+  The explicit `--spoof-gpu-features` opt-in covers conformant drivers that lack DXVK's adapter
+  baseline as well. It reports `fillModeNonSolid`, `geometryShader`, `multiViewport`,
+  `shaderClipDistance`, `shaderCullDistance`, `textureCompressionBC`, 16/8-bit storage and
+  `robustBufferAccess2` as supported, and `vkCreateDevice` masks the requested set back to the
+  driver's real capabilities. On macOS, KosmicKrisp reports real `shaderCullDistance`,
+  `depthClipEnable` and full `VK_EXT_robustness2` support but lacks `geometryShader` and
+  `fillModeNonSolid`; with `--spoof-gpu-features` DXVK selects it, creates a device and swapchain,
+  and Evenicle opens its window.
+
 ## Remoted Vulkan entry points so far
 
 Instance/device: `vkCreateInstance`, `vkDestroyInstance`, `vkEnumeratePhysicalDevices`,
