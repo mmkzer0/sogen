@@ -11,6 +11,7 @@ namespace sogen::syscalls
                                          emulator_object<UNICODE_STRING<EmulatorTraits<Emu64>>> class_name,
                                          emulator_object<EMU_WNDCLASSEX> wnd_class_ex, emulator_pointer menu_name, BOOL ansi);
     emulator_pointer handle_NtUserSetClassLongPtr(const syscall_context& c, handle hWnd, int nIndex, emulator_pointer dwNewLong, BOOL Ansi);
+    hicon handle_NtUserGetClassIcoCur(const syscall_context& c, hwnd window, int nIndex);
 }
 
 namespace sogen::test
@@ -23,6 +24,8 @@ namespace sogen::test
         constexpr uint32_t unicode_class_flags = 0xC0;
         constexpr int gclp_wndproc = -24;
         constexpr int gclp_hbrbackground = -10;
+        constexpr int gclp_hicon = -14;
+        constexpr int gclp_hcursor = -12;
 
         constexpr EMU_WNDCLASSEX test_class{
             .cbSize = sizeof(EMU_WNDCLASSEX),
@@ -53,7 +56,8 @@ namespace sogen::test
             }
 
             // user32's InitClsMenuNameW points pusMenuName at the caller's string, or carries the bare resource ID.
-            uint16_t register_class(const emulator_pointer menu_name_value, const int class_extra = test_class.cbClsExtra)
+            uint16_t register_class(const emulator_pointer menu_name_value, const int class_extra = test_class.cbClsExtra,
+                                    const hicon icon = test_class.hIcon, const hcursor cursor = test_class.hCursor)
             {
                 const emulator_object<EMU_WNDCLASSEX> wnd_class{this->emu.memory, this->storage};
                 const emulator_object<UNICODE_STRING<EmulatorTraits<Emu64>>> name{this->emu.memory, this->storage + 0x100};
@@ -63,6 +67,8 @@ namespace sogen::test
 
                 auto registered = test_class;
                 registered.cbClsExtra = class_extra;
+                registered.hIcon = icon;
+                registered.hCursor = cursor;
                 registered.lpszClassName = name_buffer;
                 registered.lpszMenuName = menu_name_value;
                 wnd_class.write(registered);
@@ -232,6 +238,52 @@ namespace sogen::test
             EXPECT_EQ(0u, this->last_error()) << class_extra;
             EXPECT_EQ(this->emu.process.classes.end(), this->emu.process.classes.find(std::u16string{class_name}));
             EXPECT_FALSE(this->emu.process.find_atom(class_name).has_value()) << class_extra;
+        }
+    }
+
+    TEST_F(WindowClassTest, GetClassIcoCurReturnsRegisteredIconAndCursor)
+    {
+        constexpr hicon icon = 0x1122334455667788;
+        constexpr hcursor cursor = 0xABCDEF01;
+        ASSERT_NE(0, this->register_class(menu_resource_id, test_class.cbClsExtra, icon, cursor));
+        const auto window = this->create_window();
+        EXPECT_EQ(icon, syscalls::handle_NtUserGetClassIcoCur(this->context, window.bits, gclp_hicon));
+        EXPECT_EQ(cursor, syscalls::handle_NtUserGetClassIcoCur(this->context, window.bits, gclp_hcursor));
+    }
+
+    TEST_F(WindowClassTest, GetClassIcoCurReflectsSetClassLongPtrUpdates)
+    {
+        constexpr hicon old_icon = 0x1111;
+        constexpr hcursor old_cursor = 0x2222;
+        constexpr hicon new_icon = 0x3333;
+        constexpr hcursor new_cursor = 0x4444;
+        ASSERT_NE(0, this->register_class(menu_resource_id, test_class.cbClsExtra, old_icon, old_cursor));
+        const auto window = this->create_window();
+        EXPECT_EQ(old_icon, syscalls::handle_NtUserSetClassLongPtr(this->context, window, gclp_hicon, new_icon, FALSE));
+        EXPECT_EQ(new_icon, syscalls::handle_NtUserGetClassIcoCur(this->context, window.bits, gclp_hicon));
+        EXPECT_EQ(old_cursor, syscalls::handle_NtUserGetClassIcoCur(this->context, window.bits, gclp_hcursor));
+        EXPECT_EQ(old_cursor, syscalls::handle_NtUserSetClassLongPtr(this->context, window, gclp_hcursor, new_cursor, FALSE));
+        EXPECT_EQ(new_cursor, syscalls::handle_NtUserGetClassIcoCur(this->context, window.bits, gclp_hcursor));
+    }
+
+    TEST_F(WindowClassTest, GetClassIcoCurReturnsNullWithoutChangingLastError)
+    {
+        ASSERT_NE(0, this->register_class(menu_resource_id, test_class.cbClsExtra, 0, 0));
+        const auto window = this->create_window();
+        this->emu.vcpu(0).active_thread->teb64->access([](TEB64& teb) { teb.LastErrorValue = 0x1234; });
+        EXPECT_EQ(0u, syscalls::handle_NtUserGetClassIcoCur(this->context, window.bits, gclp_hicon));
+        EXPECT_EQ(0u, syscalls::handle_NtUserGetClassIcoCur(this->context, window.bits, gclp_hcursor));
+        EXPECT_EQ(0x1234u, this->last_error());
+    }
+
+    TEST_F(WindowClassTest, GetClassIcoCurRejectsUnknownWindows)
+    {
+        ASSERT_NE(0, this->register_class(menu_resource_id, test_class.cbClsExtra, 0x10, 0x20));
+        for (const hwnd invalid : {hwnd{0}, hwnd{0x12345678}})
+        {
+            this->emu.vcpu(0).active_thread->teb64->access([](TEB64& teb) { teb.LastErrorValue = 0x1234; });
+            EXPECT_EQ(0u, syscalls::handle_NtUserGetClassIcoCur(this->context, invalid, gclp_hcursor));
+            EXPECT_EQ(1400u, this->last_error());
         }
     }
 }

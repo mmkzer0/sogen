@@ -217,8 +217,9 @@ namespace sogen
             return name;
         }
 
-        // user32 answers GetClassLongPtr from the class object, never through a syscall, so it has to carry the
-        // registered values.
+        // user32 reads most GetClassLongPtr fields from its client-side class object, while
+        // GCLP_HICON/GCLP_HCURSOR come from win32k through NtUserGetClassIcoCur; keep this copy carrying
+        // the registered values.
         void publish_class_to_guest(memory_manager& memory, const process_context::class_entry& entry)
         {
             emulator_object<USER_CLASS>{memory, entry.guest_obj_addr}.access([&](USER_CLASS& cls) {
@@ -4129,6 +4130,37 @@ namespace sogen
         BOOL handle_NtUserGetRequiredCursorSizes()
         {
             return TRUE;
+        }
+
+        // user32's GetClassLongPtrW/A reach this for GCLP_HICON and GCLP_HCURSOR; the other
+        // class fields come from its client-side class copy.
+        hicon handle_NtUserGetClassIcoCur(const syscall_context& c, const hwnd window, const int n_index)
+        {
+            constexpr int gclp_hicon = -14;
+            constexpr int gclp_hcursor = -12;
+
+            const auto* win = c.proc.windows.get(window);
+            if (!win)
+            {
+                set_guest_last_error(c, 1400); // ERROR_INVALID_WINDOW_HANDLE
+                return 0;
+            }
+
+            const auto entry = c.proc.classes.find(win->class_key);
+            if (entry == c.proc.classes.end())
+            {
+                return 0;
+            }
+
+            switch (n_index)
+            {
+            case gclp_hicon:
+                return entry->second.wnd_class.hIcon;
+            case gclp_hcursor:
+                return entry->second.wnd_class.hCursor;
+            default:
+                return 0;
+            }
         }
 
         hicon handle_NtUserFindExistingCursorIcon(const syscall_context& c,

@@ -640,6 +640,7 @@ namespace sogen
                                               emulator_object<UNICODE_STRING<EmulatorTraits<Emu64>>> resource,
                                               emulator_object<EMU_CURSORDATA> data, int thread_cursor_size);
         BOOL handle_NtUserGetRequiredCursorSizes();
+        hicon handle_NtUserGetClassIcoCur(const syscall_context& c, hwnd window, int nIndex);
         hicon handle_NtUserFindExistingCursorIcon(const syscall_context& c,
                                                   emulator_object<UNICODE_STRING<EmulatorTraits<Emu64>>> module_name,
                                                   emulator_object<UNICODE_STRING<EmulatorTraits<Emu64>>> resource,
@@ -2217,6 +2218,7 @@ namespace sogen
         add_handler(NtUserGetKeyState);
         add_handler(NtUserGetAsyncKeyState);
         add_handler(NtUserReleaseDC);
+        add_handler(NtUserGetClassIcoCur);
         add_handler(NtUserFindExistingCursorIcon);
         add_handler(NtUserCreateEmptyCursorObject);
         add_handler(NtUserSetCursorIconData);
