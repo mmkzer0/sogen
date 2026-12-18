@@ -29,6 +29,36 @@ namespace sogen
                 return text;
             }
 
+            bool is_service_notification(const NTSTATUS error_status)
+            {
+                const auto status = static_cast<uint32_t>(error_status);
+                const auto service_notification = static_cast<uint32_t>(STATUS_SERVICE_NOTIFICATION);
+                return status == service_notification || status == (service_notification | 0x10000000u);
+            }
+
+            HARDERROR_RESPONSE default_hard_error_response(const HARDERROR_RESPONSE_OPTION option)
+            {
+                switch (option)
+                {
+                case OptionAbortRetryIgnore:
+                    return ResponseAbort;
+                case OptionOk:
+                case OptionOkCancel:
+                case OptionOkNoWait:
+                case OptionShutdownSystem:
+                    return ResponseOk;
+                case OptionRetryCancel:
+                    return ResponseRetry;
+                case OptionYesNo:
+                case OptionYesNoCancel:
+                    return ResponseYes;
+                case OptionCancelTryContinue:
+                    return ResponseCancel;
+                default:
+                    return ResponseOk;
+                }
+            }
+
             void log_hard_error(const syscall_context& c, const NTSTATUS error_status, const ULONG number_of_parameters,
                                 const ULONG unicode_string_parameter_mask, const uint64_t parameters)
             {
@@ -59,7 +89,7 @@ namespace sogen
 
         NTSTATUS handle_NtRaiseHardError(const syscall_context& c, const NTSTATUS error_status, const ULONG number_of_parameters,
                                          const ULONG unicode_string_parameter_mask, const uint64_t parameters,
-                                         const HARDERROR_RESPONSE_OPTION /*valid_response_option*/,
+                                         const HARDERROR_RESPONSE_OPTION valid_response_option,
                                          const emulator_object<HARDERROR_RESPONSE> response)
         {
             if (number_of_parameters > MAXIMUM_HARDERROR_PARAMETERS)
@@ -67,12 +97,22 @@ namespace sogen
                 return STATUS_INVALID_PARAMETER_2;
             }
 
+            log_hard_error(c, error_status, number_of_parameters, unicode_string_parameter_mask, parameters);
+
+            if (is_service_notification(error_status))
+            {
+                if (response)
+                {
+                    response.try_write(default_hard_error_response(valid_response_option));
+                }
+
+                return STATUS_SUCCESS;
+            }
+
             if (response)
             {
                 response.try_write(ResponseAbort);
             }
-
-            log_hard_error(c, error_status, number_of_parameters, unicode_string_parameter_mask, parameters);
 
             c.proc.mark_exited(c.win_emu, error_status);
             c.win_emu.callbacks.on_exception();
