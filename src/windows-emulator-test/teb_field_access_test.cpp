@@ -145,5 +145,21 @@ namespace sogen::test
             this->emu->memory.read_memory(slot_address, &slot, sizeof(slot));
             EXPECT_EQ(slot, peer_value);
         }
+
+        TEST_F(TebFieldAccessTest, Wow64ThreadTebSeedsClientInfoExpectedWindowsVersion)
+        {
+            this->emu->process.is_wow64_process = true;
+            this->emu->process.expected_windows_version = 0x0501;
+
+            const auto thread_handle = this->add_thread(20);
+            const auto& thread = *this->emu->process.threads.get(thread_handle);
+            ASSERT_TRUE(thread.teb32.has_value());
+
+            const auto teb64 = thread.teb64->read();
+            EXPECT_EQ(0x0501u, static_cast<uint32_t>(teb64.Win32ClientInfo.arr[2]));
+
+            const auto teb32 = thread.teb32->read();
+            EXPECT_EQ(0x0501u, teb32.Win32ClientInfo[2]);
+        }
     }
 }
