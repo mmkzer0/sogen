@@ -768,3 +768,21 @@ win32k-callback effort.
   (`WM_INITMENUPOPUP`, `WM_UNINITMENUPOPUP`, `WM_ENTERMENULOOP`, `WM_EXITMENULOOP`,
   `WM_MENUSELECT`) and the default caption system menu are not sent/implemented. Flat popup menus
   (the form used by Evenicle's imported `TrackPopupMenu` sites) are supported end to end.
+
+## UPDATE 2026-12-18 — expected Windows version and MessageBox routing
+- Windows user32 selects version-dependent behavior from `CLIENTINFO.dwExpWinVer` in
+  `TEB.Win32ClientInfo[2]`. In WoW64, 32-bit user32 starts from the 32-bit TEB (`fs:[0x18]`),
+  applies `WowTebOffset` (`0xfdc`) to reach the 64-bit TEB, and reads the word at `TEB64 + 0x810`
+  (`offsetof(TEB64, Win32ClientInfo) + 0x10`). `RtlGetExpWinVer` encodes the executable's PE
+  subsystem version as `(MajorSubsystemVersion << 8) | MinorSubsystemVersion`.
+- user32 checks that value against `0x400` before honoring `MB_TOPMOST` (`0x40000`). Because
+  `MB_SERVICE_NOTIFICATION_NT3X` shares the `0x40000` bit, a zero value makes MessageBoxA convert
+  `MB_TOPMOST` into `MB_SERVICE_NOTIFICATION` (`0x200000`) and call
+  `NtRaiseHardError(0x50000018, 4, 3, params, OptionOk, &response)` through the service-notification
+  path. Seeding `Win32ClientInfo[2]` from the executable keeps `0x50000` MessageBoxA calls on the
+  normal dialog path (`#32770` / Button / Static).
+- `NtRaiseHardError` now returns the default button response for `STATUS_SERVICE_NOTIFICATION`
+  (`0x40000018` and user32's `0x50000018`) without terminating the process; other hard errors keep
+  the existing fatal exit behavior. `window::nonclient_insets` follows the modern user32 frame
+  rules (WS_THICKFRAME with frame bits 3, without 2; WS_DLGFRAME 3; WS_BORDER 1; WS_EX_CLIENTEDGE
+  +2; WS_EX_STATICEDGE +1; WS_EX_DLGMODALFRAME at least 3) so AdjustWindowRect round-trips.
