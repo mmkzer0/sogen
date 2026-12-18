@@ -706,6 +706,26 @@ namespace sogen::test
         EXPECT_EQ(machine->read_instruction_pointer(), code_address + 5);
     }
 
+    TEST_F(X8664BackendTest, CodeRewrittenWhileNonExecutableIsSeenAfterExecutableAgain)
+    {
+        // mov eax, 111; syscall
+        load_code(std::array<uint8_t, 7>{0xB8, 0x6F, 0x00, 0x00, 0x00, 0x0F, 0x05});
+        stop_on_syscall();
+
+        ASSERT_TRUE(run_to_syscall());
+        EXPECT_EQ(machine->reg<uint32_t>(x86_register::eax), 111u);
+
+        ASSERT_TRUE(memory.protect_memory(code_address, 0x1000, memory_permission::read_write));
+        // mov eax, 444; syscall
+        constexpr std::array<uint8_t, 7> rewritten{0xB8, 0xBC, 0x01, 0x00, 0x00, 0x0F, 0x05};
+        machine->write_memory(code_address, rewritten.data(), rewritten.size());
+
+        ASSERT_TRUE(memory.protect_memory(code_address, 0x1000, memory_permission::all));
+        machine->reg(x86_register::rip, code_address);
+        ASSERT_TRUE(run_to_syscall());
+        EXPECT_EQ(machine->reg<uint32_t>(x86_register::eax), 444u);
+    }
+
     TEST_F(X8664BackendTest, ExecutionRangeHooksSeeEachInstructionOnceAndCanBeRemoved)
     {
         // mov eax, 1; add eax, 1; add eax, 1; syscall
