@@ -124,6 +124,18 @@ namespace sogen::test
         EXPECT_EQ(dll_not_found, this->emu->process.exit_status);
     }
 
+    TEST_F(ObjectArgumentValidationTest, RaiseHardErrorServiceNotificationReturnsResponseWithoutStopping)
+    {
+        for (const auto status : {static_cast<NTSTATUS>(0x40000018), static_cast<NTSTATUS>(0x50000018)})
+        {
+            const auto response = this->untouched_slot(0x20);
+            const emulator_object<HARDERROR_RESPONSE> response_object{this->emu->memory, response.value()};
+            EXPECT_EQ(STATUS_SUCCESS, syscalls::handle_NtRaiseHardError(this->context(), status, 0, 0, 0, OptionOk, response_object));
+            EXPECT_EQ(static_cast<ULONG>(ResponseOk), response.read());
+            EXPECT_FALSE(this->emu->process.exit_status.has_value());
+        }
+    }
+
     TEST_F(ObjectArgumentValidationTest, QueryObjectBasicInformationRequiresTheExactLength)
     {
         const auto information = this->storage + 0x100;
