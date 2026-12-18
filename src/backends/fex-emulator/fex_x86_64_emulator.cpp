@@ -4329,18 +4329,18 @@ namespace sogen::fex
 
         // FEXCore's default SMCChecks=mtrack only reports translated pages; the frontend has to write-protect them
         // and invalidate on the first store.
+        bool is_code_write_page_trapped_apple(const uint64_t page) const
+        {
+            const auto shadow = this->page_shadow_apple_.find(page);
+            return shadow != this->page_shadow_apple_.end() && (shadow->second & memory_permission::write) != memory_permission::none &&
+                   this->code_pages_.contains(page);
+        }
+
         bool is_code_write_trapped_apple(const uint64_t host_page_addr) const
         {
-            if (this->hypervisor_)
-            {
-                return false;
-            }
-
             for (uint64_t page = host_page_addr; page < host_page_addr + host_page_size_apple; page += page_size)
             {
-                const auto shadow = this->page_shadow_apple_.find(page);
-                if (shadow != this->page_shadow_apple_.end() && (shadow->second & memory_permission::write) != memory_permission::none &&
-                    this->code_pages_.contains(page))
+                if (this->is_code_write_page_trapped_apple(page))
                 {
                     return true;
                 }
@@ -4412,9 +4412,24 @@ namespace sogen::fex
             const uint64_t first_host_page = host_page_align_down_apple(fault_address);
             const uint64_t last_host_page =
                 is_alignment_fault(esr) ? host_page_align_down_apple(fault_address + atomic_operand_reach) : first_host_page;
+            const uint64_t first_fault_page = fault_address & ~(page_size - 1);
+            const uint64_t last_fault_page =
+                is_alignment_fault(esr) ? (fault_address + atomic_operand_reach) & ~(page_size - 1) : first_fault_page;
             {
                 const shared_tables_lock lock(this->tables_mutex_);
-                if (!this->any_code_write_trapped_apple(first_host_page, last_host_page))
+                if (this->hypervisor_)
+                {
+                    bool trapped = false;
+                    for (uint64_t page = first_fault_page; page <= last_fault_page; page += page_size)
+                    {
+                        trapped = trapped || this->is_code_write_page_trapped_apple(page);
+                    }
+                    if (!trapped)
+                    {
+                        return false;
+                    }
+                }
+                else if (!this->any_code_write_trapped_apple(first_host_page, last_host_page))
                 {
                     const auto permission = this->host_permission_apple(first_host_page).value_or(memory_permission::none);
                     return is_permission_fault(esr) && (permission & memory_permission::write) != memory_permission::none;
@@ -4423,11 +4438,24 @@ namespace sogen::fex
 
             const auto invalidation = this->lock_code_invalidation();
             const exclusive_tables_lock lock(this->tables_mutex_);
-            for (uint64_t host_page = first_host_page; host_page <= last_host_page; host_page += host_page_size_apple)
+            if (this->hypervisor_)
             {
-                if (this->is_code_write_trapped_apple(host_page))
+                for (uint64_t page = first_fault_page; page <= last_fault_page; page += page_size)
                 {
-                    this->invalidate_code_range(host_page, host_page_size_apple);
+                    if (this->is_code_write_page_trapped_apple(page))
+                    {
+                        this->invalidate_code_range(page, page_size);
+                    }
+                }
+            }
+            else
+            {
+                for (uint64_t host_page = first_host_page; host_page <= last_host_page; host_page += host_page_size_apple)
+                {
+                    if (this->is_code_write_trapped_apple(host_page))
+                    {
+                        this->invalidate_code_range(host_page, host_page_size_apple);
+                    }
                 }
             }
 
@@ -5506,8 +5534,14 @@ namespace sogen::fex
             for (uint64_t page = host_page_addr; page < host_page_addr + host_page_size_apple; page += page_size)
             {
                 const auto shadow = this->page_shadow_apple_.find(page);
+                auto permissions =
+                    shadow == this->page_shadow_apple_.end() ? std::optional<memory_permission>{} : std::optional{shadow->second};
+                if (permissions && this->is_code_write_page_trapped_apple(page))
+                {
+                    *permissions &= ~(memory_permission::write | memory_permission::exec);
+                }
                 hvf::share_host_memory(*this->vm_, page, page_size, reinterpret_cast<void*>(host_page + (page - host_page_addr)),
-                                       shadow == this->page_shadow_apple_.end() ? std::nullopt : std::optional{shadow->second});
+                                       permissions);
             }
         }
 #endif
