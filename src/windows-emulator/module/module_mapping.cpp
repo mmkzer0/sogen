@@ -1202,6 +1202,7 @@ namespace sogen
         binary.characteristics = nt_headers.FileHeader.Characteristics;
         binary.dll_characteristics = optional_header.DllCharacteristics;
         binary.subsystem_major_version = optional_header.MajorSubsystemVersion;
+        binary.subsystem_minor_version = optional_header.MinorSubsystemVersion;
         binary.size_of_stack_reserve = optional_header.SizeOfStackReserve;
         binary.size_of_stack_commit = optional_header.SizeOfStackCommit;
         binary.size_of_heap_reserve = optional_header.SizeOfHeapReserve;

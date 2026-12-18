@@ -327,6 +327,13 @@ namespace sogen
         this->initial_thread_id = app_settings.thread_id;
         this->processes.get(GUEST_PROCESS_HANDLE)->id = this->process_id;
 
+        this->expected_windows_version =
+            (static_cast<uint32_t>(executable.subsystem_major_version) << 8) | executable.subsystem_minor_version;
+        if (this->expected_windows_version == 0)
+        {
+            this->expected_windows_version = 0x0400;
+        }
+
         const auto initial_mode = win_emu.max_display_mode().value_or(default_display_mode);
         this->display_width = initial_mode.width;
         this->display_height = initial_mode.height;
@@ -1231,6 +1238,7 @@ namespace sogen
         buffer.write(this->is_wow64_process);
         buffer.write(this->gdt_base);
         buffer.write(this->hard_error_mode);
+        buffer.write(this->expected_windows_version);
         buffer.write(this->native_architecture);
         buffer.write(this->ntdll_image_base);
         buffer.write(this->ldr_initialize_thunk);
@@ -1371,6 +1379,7 @@ namespace sogen
         buffer.read(this->is_wow64_process);
         buffer.read(this->gdt_base);
         buffer.read(this->hard_error_mode);
+        buffer.read(this->expected_windows_version);
         buffer.read(this->native_architecture);
         (void)windows_abi_for(this->native_architecture);
         if (this->is_wow64_process && this->native_architecture != windows_guest_architecture::x86_64)

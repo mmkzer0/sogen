@@ -792,6 +792,7 @@ namespace sogen
                         info.flags = 0x1;
                     }
                 });
+                teb_obj.Win32ClientInfo.arr[2] = context.expected_windows_version;
                 teb_obj.Win32ClientInfo.arr[4] = desktop_info_obj.value();
                 teb_obj.Win32ClientInfo.arr[29] = USER_DEFAULT_DPI_CONTEXT;
 
@@ -883,6 +884,7 @@ namespace sogen
                     info.flags = 0x1;
                 }
             });
+            teb_obj.Win32ClientInfo.arr[2] = context.expected_windows_version;
             teb_obj.Win32ClientInfo.arr[4] = desktop_info_obj.value();
             teb_obj.Win32ClientInfo.arr[29] = USER_DEFAULT_DPI_CONTEXT;
 
@@ -922,6 +924,7 @@ namespace sogen
             // Set ClientId for 32-bit TEB
             teb32_obj.ClientId.UniqueProcess = context.process_id;
             teb32_obj.ClientId.UniqueThread = this->id;
+            teb32_obj.Win32ClientInfo[2] = context.expected_windows_version;
 
             // Set 32-bit PEB pointer
             if (context.peb32.has_value())

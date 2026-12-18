@@ -546,14 +546,9 @@ namespace sogen
         {
             int32_t border = 0;
 
-            const bool caption = (this->style & WS_CAPTION) == WS_CAPTION;
             if ((this->style & WS_THICKFRAME) != 0)
             {
-                border = caption ? 3 : 2;
-            }
-            else if (caption)
-            {
-                border = 1;
+                border = (this->style & (WS_BORDER | WS_DLGFRAME)) != 0 ? 3 : 2;
             }
             else if ((this->style & WS_DLGFRAME) != 0)
             {
@@ -567,6 +562,16 @@ namespace sogen
             if ((this->ex_style & WS_EX_CLIENTEDGE) != 0)
             {
                 border += 2;
+            }
+
+            if ((this->ex_style & WS_EX_STATICEDGE) != 0)
+            {
+                border += 1;
+            }
+
+            if ((this->ex_style & WS_EX_DLGMODALFRAME) != 0)
+            {
+                border = std::max(border, 3);
             }
 
             return {.left = border, .top = border, .right = border, .bottom = border};

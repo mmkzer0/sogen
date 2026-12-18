@@ -413,6 +413,8 @@ namespace sogen
         }
 
         uint32_t hard_error_mode{0};
+        // The executable's expected Windows version as CLIENTINFO.dwExpWinVer packs it (major << 8 | minor).
+        uint32_t expected_windows_version{0x0400};
 
         callbacks* callbacks_{};
         process_manager* process_manager_{};
