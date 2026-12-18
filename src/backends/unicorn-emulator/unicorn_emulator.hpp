@@ -510,8 +510,10 @@ namespace sogen::unicorn
 
         void apply_memory_protection(const uint64_t address, const size_t size, memory_permission permissions) override
         {
+            this->invalidate_translations(address, size);
             uce(uc_mem_protect(*this, address, size, static_cast<uint32_t>(permissions)));
             this->track_executable(address, size, permissions);
+            this->invalidate_translations(address, size);
         }
 
         emulator_hook* hook_basic_block(basic_block_hook_callback callback) override
@@ -837,8 +839,8 @@ namespace sogen::unicorn
             }
         }
 
-        // Unicorn only detects guest stores to translated code. Host writes must discard stale blocks
-        // explicitly; the invalidation translates the address as a fetch, so it is limited to
+        // Unicorn only detects guest stores to translated code. Host writes and permission changes must discard
+        // stale blocks explicitly; the invalidation translates the address as a fetch, so it is limited to
         // executable pages and issued per page because adjacent mappings need not be contiguous.
         void invalidate_translations(const uint64_t address, const size_t size)
         {
